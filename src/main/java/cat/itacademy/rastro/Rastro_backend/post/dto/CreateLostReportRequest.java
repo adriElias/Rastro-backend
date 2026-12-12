@@ -49,9 +49,6 @@ public record CreateLostReportRequest(
         Integer approxAge,
 
         @Schema(description = "Must be provided with approxAge")
-        AgeUnit ageUnit,
-
-        @Schema(example = "https://example.com/animal.jpg")
-        String photoUrl
+        AgeUnit ageUnit
 ) {
 }
