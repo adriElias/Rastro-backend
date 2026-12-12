@@ -55,6 +55,7 @@ class LostReportMigrationIntegrationTest {
     private static Flyway flyway;
     private static String versionAfterFirstMigration;
     private static String versionBeforeThirdMigration;
+    private static String versionBeforeFourthMigration;
 
     private Connection connection;
 
@@ -74,6 +75,13 @@ class LostReportMigrationIntegrationTest {
         v2Flyway.migrate();
         versionBeforeThirdMigration = v2Flyway.info().current().getVersion().getVersion();
         insertExistingCompatibleReport();
+
+        Flyway v3Flyway = Flyway.configure()
+                .dataSource(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword())
+                .target("3")
+                .load();
+        v3Flyway.migrate();
+        versionBeforeFourthMigration = v3Flyway.info().current().getVersion().getVersion();
 
         flyway = Flyway.configure()
                 .dataSource(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword())
@@ -150,7 +158,7 @@ class LostReportMigrationIntegrationTest {
     @Test
     void shouldMigrateFromV1ToLatestWithValidatedConstraints() throws SQLException {
         assertEquals("1", versionAfterFirstMigration);
-        assertEquals("3", flyway.info().current().getVersion().getVersion());
+        assertEquals("4", flyway.info().current().getVersion().getVersion());
 
         try (PreparedStatement statement = connection.prepareStatement("""
                 SELECT data_type, is_nullable, column_default
@@ -200,9 +208,55 @@ class LostReportMigrationIntegrationTest {
     }
 
     @Test
+    void shouldAddNullableUniqueCloudinaryIdentifierAndPreserveExistingPhoto() throws SQLException {
+        assertEquals("3", versionBeforeFourthMigration);
+        assertEquals("4", flyway.info().current().getVersion().getVersion());
+
+        try (PreparedStatement statement = connection.prepareStatement("""
+                SELECT photo, photo_public_id
+                FROM post
+                WHERE id = ?
+                """)) {
+            statement.setObject(1, EXISTING_POST_ID);
+            try (ResultSet result = statement.executeQuery()) {
+                assertTrue(result.next());
+                assertEquals("https://example.com/existing.jpg", result.getString("photo"));
+                assertNull(result.getString("photo_public_id"));
+                assertFalse(result.next());
+            }
+        }
+
+        try (PreparedStatement statement = connection.prepareStatement("""
+                SELECT data_type, character_maximum_length, is_nullable
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = 'post'
+                  AND column_name = 'photo_public_id'
+                """);
+             ResultSet result = statement.executeQuery()) {
+            assertTrue(result.next());
+            assertEquals("character varying", result.getString("data_type"));
+            assertEquals(255, result.getInt("character_maximum_length"));
+            assertEquals("YES", result.getString("is_nullable"));
+        }
+
+        try (PreparedStatement statement = connection.prepareStatement("""
+                SELECT indexdef
+                FROM pg_indexes
+                WHERE schemaname = 'public'
+                  AND tablename = 'post'
+                  AND indexname = 'uq_post_photo_public_id'
+                """);
+             ResultSet result = statement.executeQuery()) {
+            assertTrue(result.next());
+            assertTrue(result.getString("indexdef").contains("WHERE (photo_public_id IS NOT NULL)"));
+        }
+    }
+
+    @Test
     void shouldPreserveExistingNullAgePostAndLocationWhenMigratingFromV2ToV3() throws SQLException {
         assertEquals("2", versionBeforeThirdMigration);
-        assertEquals("3", flyway.info().current().getVersion().getVersion());
+        assertEquals("3", versionBeforeFourthMigration);
 
         try (PreparedStatement statement = connection.prepareStatement("""
                 SELECT p.id, p.user_id, p.title, p.photo, p.description,
