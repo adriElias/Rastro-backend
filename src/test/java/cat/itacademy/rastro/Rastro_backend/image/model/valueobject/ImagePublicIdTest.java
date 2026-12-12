@@ -1,0 +1,40 @@
+package cat.itacademy.rastro.Rastro_backend.image.model.valueobject;
+
+import org.junit.jupiter.api.Test;
+
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+class ImagePublicIdTest {
+
+    @Test
+    void shouldPreserveTheApprovedLostReportPublicId() {
+        UUID reportId = UUID.fromString("97acb624-6dc7-4e3d-8088-e8172c933a58");
+
+        assertEquals("rastro/lost-reports/97acb624-6dc7-4e3d-8088-e8172c933a58",
+                ImagePublicId.forLostReport(reportId).value());
+    }
+
+    @Test
+    void shouldAcceptAValidGenericPublicIdWithoutBindingTheTypeToLostReports() {
+        assertEquals("assets/animal-photos/photo_01", new ImagePublicId("assets/animal-photos/photo_01").value());
+    }
+
+    @Test
+    void shouldRejectNullBlankMalformedAndOverlongIdentifiers() {
+        assertThrows(IllegalArgumentException.class, () -> new ImagePublicId(null));
+        assertThrows(IllegalArgumentException.class, () -> new ImagePublicId(" "));
+        assertThrows(IllegalArgumentException.class, () -> new ImagePublicId("/assets/photo"));
+        assertThrows(IllegalArgumentException.class, () -> new ImagePublicId("assets//photo"));
+        assertThrows(IllegalArgumentException.class, () -> new ImagePublicId("assets/photo name"));
+        assertThrows(IllegalArgumentException.class, () -> new ImagePublicId("a".repeat(256)));
+        assertThrows(IllegalArgumentException.class, () -> ImagePublicId.forLostReport(null));
+    }
+
+    @Test
+    void shouldHaveValueBasedEquality() {
+        assertEquals(new ImagePublicId("assets/photo"), new ImagePublicId("assets/photo"));
+    }
+}
