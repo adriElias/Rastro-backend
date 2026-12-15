@@ -14,7 +14,6 @@ public record CreateLostReportCommand(
         BigDecimal longitude,
         BigDecimal searchRadiusKm,
         Integer approxAge,
-        AgeUnit ageUnit,
-        String photoUrl
+        AgeUnit ageUnit
 ) {
 }

@@ -29,6 +29,9 @@ public class PostEntity {
     @Column(length = 2048)
     private String photo;
 
+    @Column(name = "photo_public_id", length = 255)
+    private String photoPublicId;
+
     @Column(nullable = false)
     private String description;
 
@@ -90,10 +93,37 @@ public class PostEntity {
             BigDecimal searchRadius,
             Instant lostAt
     ) {
+        this(
+                id, userId, title, photo, null, description, animalTypeId, createdDate,
+                lastUpdate, publicationStatusId, safekeeping, approxAge, ageUnit,
+                postType, locationId, searchRadius, lostAt
+        );
+    }
+
+    public PostEntity(
+            UUID id,
+            UUID userId,
+            String title,
+            String photo,
+            String photoPublicId,
+            String description,
+            UUID animalTypeId,
+            Instant createdDate,
+            Instant lastUpdate,
+            UUID publicationStatusId,
+            boolean safekeeping,
+            Integer approxAge,
+            AgeUnit ageUnit,
+            PostType postType,
+            UUID locationId,
+            BigDecimal searchRadius,
+            Instant lostAt
+    ) {
         this.id = id;
         this.userId = userId;
         this.title = title;
         this.photo = photo;
+        this.photoPublicId = photoPublicId;
         this.description = description;
         this.animalTypeId = animalTypeId;
         this.createdDate = createdDate;
@@ -122,6 +152,10 @@ public class PostEntity {
 
     public String getPhoto() {
         return photo;
+    }
+
+    public String getPhotoPublicId() {
+        return photoPublicId;
     }
 
     public String getDescription() {

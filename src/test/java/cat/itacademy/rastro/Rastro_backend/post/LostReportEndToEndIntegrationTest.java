@@ -1,6 +1,10 @@
 package cat.itacademy.rastro.Rastro_backend.post;
 
 import cat.itacademy.rastro.Rastro_backend.shared.infrastructure.security.JwtTokenIssuer;
+import cat.itacademy.rastro.Rastro_backend.image.client.CloudinaryImageClient;
+import cat.itacademy.rastro.Rastro_backend.image.model.StoredImage;
+import cat.itacademy.rastro.Rastro_backend.image.model.valueobject.ImagePublicId;
+import cat.itacademy.rastro.Rastro_backend.image.model.valueobject.ImageFormat;
 import cat.itacademy.rastro.Rastro_backend.user.domain.model.AccountStatus;
 import cat.itacademy.rastro.Rastro_backend.user.domain.model.Email;
 import cat.itacademy.rastro.Rastro_backend.user.domain.model.PasswordHash;
@@ -10,6 +14,7 @@ import cat.itacademy.rastro.Rastro_backend.user.domain.model.UserRole;
 import jakarta.servlet.ServletException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
@@ -17,6 +22,8 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -31,22 +38,35 @@ import java.sql.Statement;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.Base64;
+import java.util.List;
 import java.util.UUID;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
+import javax.imageio.ImageIO;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.startsWith;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 @Testcontainers
 @SpringBootTest(properties = {
@@ -76,6 +96,9 @@ class LostReportEndToEndIntegrationTest {
     @Autowired
     private MockMvc mockMvc;
 
+    @MockitoBean
+    private CloudinaryImageClient imageClient;
+
     @Autowired
     private DataSource dataSource;
 
@@ -87,6 +110,167 @@ class LostReportEndToEndIntegrationTest {
             statement.executeUpdate("DELETE FROM location");
             statement.executeUpdate("DELETE FROM app_user");
         }
+    }
+
+    @Test
+    void shouldUploadAndPersistImageMetadataWithoutCallingCloudinary() throws Exception {
+        insertUser(USER_ID);
+        byte[] png = pngBytes();
+        when(imageClient.upload(any(), any(), any())).thenAnswer(invocation -> {
+            ImagePublicId publicId = invocation.getArgument(0);
+            return new StoredImage(publicId,
+                    "https://res.cloudinary.com/demo/image/upload/" + publicId.value() + ".png");
+        });
+
+        mockMvc.perform(multipart("/api/v1/lost-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .file(reportPart(validRequestWithoutOptionals()))
+                        .file(new MockMultipartFile("photo", "pet.png", "image/png", png)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.photoUrl").value(startsWith("https://res.cloudinary.com/")));
+
+        StoredReport report = storedReport();
+        assertEquals("Lost dog", report.title());
+        assertEquals("Brown dog with a blue collar", report.description());
+        assertNotNull(report.photo());
+        assertTrue(report.photoPublicId().startsWith("rastro/lost-reports/"));
+        assertEquals(report.locationId(), report.persistedLocationId());
+        assertEquals(Instant.parse("2026-11-20T17:30:00Z"), report.lostAt());
+        assertNotNull(report.createdDate());
+        assertEquals(report.createdDate(), report.lastUpdate());
+        ArgumentCaptor<ImagePublicId> uploadedPublicId = ArgumentCaptor.forClass(ImagePublicId.class);
+        verify(imageClient).upload(uploadedPublicId.capture(), eq(ImageFormat.PNG), any());
+        assertEquals(uploadedPublicId.getValue().value(), report.photoPublicId());
+        verify(imageClient, never()).delete(any());
+    }
+
+    @Test
+    void shouldRejectReservedClientImageFieldsWithoutUploading() throws Exception {
+        insertUser(USER_ID);
+
+        for (String field : java.util.List.of("photoUrl", "photo_url", "publicId", "public_id")) {
+            String reportJson = validRequestWithoutOptionals().replaceFirst("\\}$",
+                    ", \"" + field + "\": null }");
+            mockMvc.perform(multipart("/api/v1/lost-reports")
+                            .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                            .file(reportPart(reportJson)))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+        }
+
+        verifyNoInteractions(imageClient);
+        assertEquals(0, countRows("post"));
+    }
+
+    @Test
+    void shouldRejectCorruptImageBeforeStorageIsCalled() throws Exception {
+        insertUser(USER_ID);
+
+        mockMvc.perform(multipart("/api/v1/lost-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .file(reportPart(validRequestWithoutOptionals()))
+                        .file(new MockMultipartFile("photo", "pet.png", "image/png",
+                                new byte[]{(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10})))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_IMAGE"));
+
+        verifyNoInteractions(imageClient);
+        assertEquals(0, countRows("post"));
+    }
+
+    @Test
+    void shouldRejectDuplicatePhotoPartsWithoutUploading() throws Exception {
+        insertUser(USER_ID);
+        byte[] png = pngBytes();
+
+        mockMvc.perform(multipart("/api/v1/lost-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .file(reportPart(validRequestWithoutOptionals()))
+                        .file(new MockMultipartFile("photo", "one.png", "image/png", png))
+                        .file(new MockMultipartFile("photo", "two.png", "image/png", png)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+
+        verifyNoInteractions(imageClient);
+        assertEquals(0, countRows("post"));
+    }
+
+    @Test
+    void shouldAcceptJsonReportPartWithCharsetParameter() throws Exception {
+        insertUser(USER_ID);
+
+        mockMvc.perform(multipart("/api/v1/lost-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .file(reportPart(validRequestWithoutOptionals(), "application/json;charset=UTF-8")))
+                .andExpect(status().isCreated());
+    }
+
+    @Test
+    void shouldRejectReportPartWithUnsupportedOrMisleadingMimeType() throws Exception {
+        insertUser(USER_ID);
+
+        for (String contentType : List.of("text/plain", "application/jsonp", "application/json-extra")) {
+            mockMvc.perform(multipart("/api/v1/lost-reports")
+                            .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                            .file(reportPart(validRequestWithoutOptionals(), contentType)))
+                    .andExpect(status().isUnsupportedMediaType())
+                    .andExpect(jsonPath("$.code").value("UNSUPPORTED_MEDIA_TYPE"));
+        }
+
+        verifyNoInteractions(imageClient);
+        assertEquals(0, countRows("post"));
+    }
+
+    @Test
+    void shouldRejectDuplicateReportParts() throws Exception {
+        insertUser(USER_ID);
+        MockMultipartFile report = reportPart(validRequestWithoutOptionals());
+
+        mockMvc.perform(multipart("/api/v1/lost-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .file(report)
+                        .file(reportPart(validRequestWithoutOptionals())))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+
+        assertEquals(0, countRows("post"));
+        verifyNoInteractions(imageClient);
+    }
+
+    @Test
+    void shouldRejectMissingReportPart() throws Exception {
+        mockMvc.perform(multipart("/api/v1/lost-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .file(new MockMultipartFile("photo", "pet.png", "image/png", pngBytes())))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+    }
+
+    @Test
+    void shouldRejectLegacyJsonContractWithValidAuthentication() throws Exception {
+        mockMvc.perform(post("/api/v1/lost-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(validRequestWithoutOptionals()))
+                .andExpect(status().isUnsupportedMediaType())
+                .andExpect(jsonPath("$.code").value("UNSUPPORTED_MEDIA_TYPE"));
+    }
+
+    @Test
+    void shouldPreserveLoginAndRegistrationMediaTypeErrors() throws Exception {
+        String loginBody = mockMvc.perform(post("/api/v1/auth/login")
+                        .contentType(MediaType.TEXT_PLAIN)
+                        .content("not-json"))
+                .andExpect(status().isUnsupportedMediaType())
+                .andReturn().getResponse().getContentAsString();
+        String registrationBody = mockMvc.perform(post("/api/v1/auth/register")
+                        .contentType(MediaType.TEXT_PLAIN)
+                        .content("not-json"))
+                .andExpect(status().isUnsupportedMediaType())
+                .andReturn().getResponse().getContentAsString();
+
+        assertFalse(loginBody.contains("UNSUPPORTED_MEDIA_TYPE"));
+        assertFalse(registrationBody.contains("UNSUPPORTED_MEDIA_TYPE"));
     }
 
     @Test
@@ -109,17 +293,16 @@ class LostReportEndToEndIntegrationTest {
     void shouldCreateAndPersistLostReportForAuthenticatedUser() throws Exception {
         insertUser(USER_ID);
 
-        mockMvc.perform(post("/api/v1/lost-reports")
+        mockMvc.perform(multipart("/api/v1/lost-reports")
                         .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(validRequestWithAge("2", "MONTHS")))
+                        .file(reportPart(validRequestWithAge("2", "MONTHS"))))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.id").isNotEmpty())
                 .andExpect(jsonPath("$.title").value("Lost dog"))
                 .andExpect(jsonPath("$.animalType").value("DOG"))
                 .andExpect(jsonPath("$.approxAge").value(2))
                 .andExpect(jsonPath("$.ageUnit").value("MONTHS"))
-                .andExpect(jsonPath("$.photoUrl").value("https://example.com/animal.jpg"))
+                .andExpect(jsonPath("$.photoUrl").doesNotExist())
                 .andExpect(jsonPath("$.status").value("ACTIVE"));
 
         StoredReport report = storedReport();
@@ -130,7 +313,7 @@ class LostReportEndToEndIntegrationTest {
         assertFalse(report.safekeeping());
         assertEquals(2, report.approxAge());
         assertEquals("MONTHS", report.ageUnit());
-        assertEquals("https://example.com/animal.jpg", report.photo());
+        assertNull(report.photo());
         assertEquals(new BigDecimal("5.00"), report.searchRadius());
         assertEquals(new BigDecimal("41.387400"), report.latitude());
         assertEquals(new BigDecimal("2.168600"), report.longitude());
@@ -138,13 +321,28 @@ class LostReportEndToEndIntegrationTest {
     }
 
     @Test
+    void shouldPersistApproximateAgeInYears() throws Exception {
+        insertUser(USER_ID);
+
+        mockMvc.perform(multipart("/api/v1/lost-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .file(reportPart(validRequestWithAge("3", "YEARS"))))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.approxAge").value(3))
+                .andExpect(jsonPath("$.ageUnit").value("YEARS"));
+
+        StoredReport report = storedReport();
+        assertEquals(3, report.approxAge());
+        assertEquals("YEARS", report.ageUnit());
+    }
+
+    @Test
     void shouldPersistUnknownAgeAndMissingPhotoAsNull() throws Exception {
         insertUser(USER_ID);
 
-        mockMvc.perform(post("/api/v1/lost-reports")
+        mockMvc.perform(multipart("/api/v1/lost-reports")
                         .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(validRequestWithoutOptionals()))
+                        .file(reportPart(validRequestWithoutOptionals())))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.approxAge").doesNotExist())
                 .andExpect(jsonPath("$.ageUnit").doesNotExist())
@@ -160,10 +358,9 @@ class LostReportEndToEndIntegrationTest {
     void shouldReportMissingRequiredFieldsWithoutPersistingData() throws Exception {
         insertUser(USER_ID);
 
-        mockMvc.perform(post("/api/v1/lost-reports")
+        mockMvc.perform(multipart("/api/v1/lost-reports")
                         .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{}"))
+                        .file(reportPart("{}")))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("INVALID_REQUEST"))
                 .andExpect(jsonPath("$.message").value("The lost report request is invalid"))
@@ -185,10 +382,9 @@ class LostReportEndToEndIntegrationTest {
     void shouldRejectFractionalApproximateAgeWithoutTruncatingOrPersisting() throws Exception {
         insertUser(USER_ID);
 
-        mockMvc.perform(post("/api/v1/lost-reports")
+        mockMvc.perform(multipart("/api/v1/lost-reports")
                         .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(validRequestWithAge("2.5", "YEARS")))
+                        .file(reportPart(validRequestWithAge("2.5", "YEARS"))))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("INVALID_REQUEST"))
                 .andExpect(jsonPath("$.fieldErrors.length()").value(0));
@@ -201,10 +397,9 @@ class LostReportEndToEndIntegrationTest {
     void shouldRejectIncompleteApproximateAgeWithoutPersistingData() throws Exception {
         insertUser(USER_ID);
 
-        mockMvc.perform(post("/api/v1/lost-reports")
+        mockMvc.perform(multipart("/api/v1/lost-reports")
                         .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(validRequestWithAge("3", "null")))
+                        .file(reportPart(validRequestWithAge("3", "null"))))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("INVALID_REQUEST"))
                 .andExpect(jsonPath("$.fieldErrors[0].field").value("ageUnit"));
@@ -217,10 +412,9 @@ class LostReportEndToEndIntegrationTest {
     void shouldRejectUnknownAgeUnitWithoutPersistingData() throws Exception {
         insertUser(USER_ID);
 
-        mockMvc.perform(post("/api/v1/lost-reports")
+        mockMvc.perform(multipart("/api/v1/lost-reports")
                         .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(validRequestWithAge("3", "WEEKS")))
+                        .file(reportPart(validRequestWithAge("3", "WEEKS"))))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("INVALID_REQUEST"))
                 .andExpect(jsonPath("$.fieldErrors.length()").value(0));
@@ -232,16 +426,41 @@ class LostReportEndToEndIntegrationTest {
     @Test
     void shouldRollbackLocationWhenPostPersistenceFails() throws Exception {
         ServletException exception = assertThrows(ServletException.class, () ->
-                mockMvc.perform(post("/api/v1/lost-reports")
+                mockMvc.perform(multipart("/api/v1/lost-reports")
                         .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(MISSING_USER_ID)))
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(validRequestWithAge("3", "YEARS")))
+                        .file(reportPart(validRequestWithAge("3", "YEARS"))))
         );
 
         assertTrue(
                 hasPostUserForeignKeyViolation(exception),
                 "Expected fk_post_user or SQLSTATE 23503 in the exception chain"
         );
+        assertEquals(0, countRows("post"));
+        assertEquals(0, countRows("location"));
+    }
+
+    @Test
+    void shouldCompensateCloudinaryImageAfterRealPostgresRollback() throws Exception {
+        byte[] png = pngBytes();
+        when(imageClient.upload(any(), eq(ImageFormat.PNG), any())).thenAnswer(invocation -> {
+            ImagePublicId publicId = invocation.getArgument(0);
+            return new StoredImage(publicId,
+                    "https://res.cloudinary.com/demo/image/upload/" + publicId.value() + ".png");
+        });
+
+        ServletException exception = assertThrows(ServletException.class, () ->
+                mockMvc.perform(multipart("/api/v1/lost-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(MISSING_USER_ID)))
+                        .file(reportPart(validRequestWithoutOptionals()))
+                        .file(new MockMultipartFile("photo", "pet.png", "image/png", png)))
+        );
+
+        assertTrue(hasPostUserForeignKeyViolation(exception));
+        ArgumentCaptor<ImagePublicId> uploadedPublicId = ArgumentCaptor.forClass(ImagePublicId.class);
+        ArgumentCaptor<ImagePublicId> deletedPublicId = ArgumentCaptor.forClass(ImagePublicId.class);
+        verify(imageClient).upload(uploadedPublicId.capture(), eq(ImageFormat.PNG), any());
+        verify(imageClient).delete(deletedPublicId.capture());
+        assertEquals(uploadedPublicId.getValue(), deletedPublicId.getValue());
         assertEquals(0, countRows("post"));
         assertEquals(0, countRows("location"));
     }
@@ -254,6 +473,16 @@ class LostReportEndToEndIntegrationTest {
                 .andExpect(jsonPath(
                         "$.paths['/api/v1/lost-reports'].post.security[0].bearerAuth"
                 ).isArray())
+                .andExpect(jsonPath(
+                        "$.paths['/api/v1/lost-reports'].post.requestBody.content['multipart/form-data']"
+                ).exists())
+                .andExpect(jsonPath(
+                        "$.paths['/api/v1/lost-reports'].post.requestBody.content['multipart/form-data']"
+                                + ".encoding.report.contentType"
+                ).value("application/json"))
+                .andExpect(jsonPath(
+                        "$.components.schemas.CreateLostReportMultipartRequest.properties.photo.format"
+                ).value("binary"))
                 .andExpect(jsonPath(
                         "$.components.schemas.CreateLostReportRequest.properties.ageUnit.enum[0]"
                 ).value("MONTHS"))
@@ -277,7 +506,10 @@ class LostReportEndToEndIntegrationTest {
                 .andExpect(jsonPath(
                         "$.paths['/api/v1/lost-reports'].post.responses['401']"
                                 + ".content['application/json'].schema.$ref"
-                ).value("#/components/schemas/ApiErrorResponse"));
+                ).value("#/components/schemas/ApiErrorResponse"))
+                .andExpect(jsonPath("$.paths['/api/v1/lost-reports'].post.responses['413']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/lost-reports'].post.responses['415']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/lost-reports'].post.responses['503']").exists());
     }
 
     private boolean hasPostUserForeignKeyViolation(Throwable error) {
@@ -309,8 +541,11 @@ class LostReportEndToEndIntegrationTest {
         try (Connection connection = dataSource.getConnection();
              Statement statement = connection.createStatement();
              ResultSet result = statement.executeQuery("""
-                     SELECT p.user_id, p.post_type, p.is_safekeeping, p.approx_age,
-                            p.age_unit, p.photo, p.search_radius,
+                     SELECT p.user_id, p.id, p.title, p.description, p.post_type,
+                            p.is_safekeeping, p.approx_age, p.age_unit, p.photo,
+                            p.photo_public_id, p.search_radius, p.location_id,
+                            p.created_date, p.last_update, p.lost_at,
+                            location.id AS persisted_location_id,
                             animal.title AS animal_type,
                             status.title AS publication_status,
                             location.latitude, location.longitude
@@ -324,11 +559,20 @@ class LostReportEndToEndIntegrationTest {
             }
             return new StoredReport(
                     result.getObject("user_id", UUID.class),
+                    result.getObject("id", UUID.class),
+                    result.getString("title"),
+                    result.getString("description"),
                     result.getString("post_type"),
                     result.getBoolean("is_safekeeping"),
                     result.getObject("approx_age", Integer.class),
                     result.getString("age_unit"),
                     result.getString("photo"),
+                    result.getString("photo_public_id"),
+                    result.getObject("location_id", UUID.class),
+                    result.getObject("persisted_location_id", UUID.class),
+                    result.getObject("created_date", OffsetDateTime.class).toInstant(),
+                    result.getObject("last_update", OffsetDateTime.class).toInstant(),
+                    result.getObject("lost_at", OffsetDateTime.class).toInstant(),
                     result.getBigDecimal("search_radius"),
                     result.getString("animal_type"),
                     result.getString("publication_status"),
@@ -383,8 +627,7 @@ class LostReportEndToEndIntegrationTest {
                   "longitude": 2.168600,
                   "searchRadiusKm": 5.00,
                   "approxAge": %s,
-                  "ageUnit": %s,
-                  "photoUrl": "https://example.com/animal.jpg"
+                  "ageUnit": %s
                 }
                 """.formatted(approximateAge, jsonStringOrNull(ageUnit));
     }
@@ -403,17 +646,42 @@ class LostReportEndToEndIntegrationTest {
                 """;
     }
 
+    private MockMultipartFile reportPart(String value) {
+        return reportPart(value, MediaType.APPLICATION_JSON_VALUE);
+    }
+
+    private MockMultipartFile reportPart(String value, String contentType) {
+        return new MockMultipartFile("report", "", contentType,
+                value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    private byte[] pngBytes() throws Exception {
+        BufferedImage image = new BufferedImage(2, 2, BufferedImage.TYPE_INT_RGB);
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        ImageIO.write(image, "png", output);
+        return output.toByteArray();
+    }
+
     private String jsonStringOrNull(String value) {
         return "null".equals(value) ? "null" : "\"" + value + "\"";
     }
 
     private record StoredReport(
             UUID userId,
+            UUID id,
+            String title,
+            String description,
             String postType,
             boolean safekeeping,
             Integer approxAge,
             String ageUnit,
             String photo,
+            String photoPublicId,
+            UUID locationId,
+            UUID persistedLocationId,
+            Instant createdDate,
+            Instant lastUpdate,
+            Instant lostAt,
             BigDecimal searchRadius,
             String animalType,
             String status,

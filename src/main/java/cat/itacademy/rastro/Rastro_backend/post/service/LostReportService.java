@@ -1,19 +1,17 @@
 package cat.itacademy.rastro.Rastro_backend.post.service;
 
 import cat.itacademy.rastro.Rastro_backend.post.entity.AnimalTypeEntity;
-import cat.itacademy.rastro.Rastro_backend.post.entity.LocationEntity;
-import cat.itacademy.rastro.Rastro_backend.post.entity.PostEntity;
-import cat.itacademy.rastro.Rastro_backend.post.entity.PostType;
 import cat.itacademy.rastro.Rastro_backend.post.entity.PublicationStatusEntity;
 import cat.itacademy.rastro.Rastro_backend.post.repository.AnimalTypeRepository;
-import cat.itacademy.rastro.Rastro_backend.post.repository.LocationRepository;
-import cat.itacademy.rastro.Rastro_backend.post.repository.PostRepository;
 import cat.itacademy.rastro.Rastro_backend.post.repository.PublicationStatusRepository;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import cat.itacademy.rastro.Rastro_backend.image.service.ImageUploadService;
+import cat.itacademy.rastro.Rastro_backend.image.model.StoredImage;
+import cat.itacademy.rastro.Rastro_backend.image.model.valueobject.ImagePublicId;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.math.BigDecimal;
-import java.net.URI;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -24,6 +22,8 @@ import java.util.UUID;
 @Service
 public class LostReportService {
 
+    private static final Logger LOGGER = LoggerFactory.getLogger(LostReportService.class);
+
     private static final String ACTIVE_STATUS = "ACTIVE";
     private static final BigDecimal MIN_LATITUDE = new BigDecimal("-90");
     private static final BigDecimal MAX_LATITUDE = new BigDecimal("90");
@@ -31,28 +31,37 @@ public class LostReportService {
     private static final BigDecimal MAX_LONGITUDE = new BigDecimal("180");
     private static final BigDecimal MAX_SEARCH_RADIUS = new BigDecimal("50");
 
-    private final PostRepository postRepository;
-    private final LocationRepository locationRepository;
     private final AnimalTypeRepository animalTypeRepository;
     private final PublicationStatusRepository publicationStatusRepository;
     private final Clock clock;
+    private final ImageUploadService imageUploadService;
+    private final LostReportPersistenceService persistenceService;
 
     public LostReportService(
-            PostRepository postRepository,
-            LocationRepository locationRepository,
             AnimalTypeRepository animalTypeRepository,
             PublicationStatusRepository publicationStatusRepository,
-            Clock clock
+            Clock clock,
+            ImageUploadService imageUploadService,
+            LostReportPersistenceService persistenceService
     ) {
-        this.postRepository = postRepository;
-        this.locationRepository = locationRepository;
         this.animalTypeRepository = animalTypeRepository;
         this.publicationStatusRepository = publicationStatusRepository;
         this.clock = clock;
+        this.imageUploadService = imageUploadService;
+        this.persistenceService = persistenceService;
     }
 
-    @Transactional
     public LostReportResult create(UUID userId, CreateLostReportCommand command) {
+        return create(userId, command, null, null, null);
+    }
+
+    public LostReportResult create(
+            UUID userId,
+            CreateLostReportCommand command,
+            String imageFilename,
+            String imageContentType,
+            byte[] imageBytes
+    ) {
         Instant createdAt = clock.instant();
         validate(command, createdAt);
 
@@ -64,52 +73,47 @@ public class LostReportService {
 
         String title = command.title().trim();
         String description = command.description().trim();
-        String photoUrl = normalizeOptional(command.photoUrl());
         UUID locationId = UUID.randomUUID();
         UUID postId = UUID.randomUUID();
+        StoredImage storedImage = imageBytes == null ? null
+                : imageUploadService.upload(postId, imageFilename, imageContentType, imageBytes);
+        String photoUrl = storedImage == null ? null : storedImage.secureUrl();
+        ImagePublicId publicId = storedImage == null ? null : storedImage.publicId();
+        String photoPublicId = publicId == null ? null : publicId.value();
 
-        LocationEntity location = new LocationEntity(
-                locationId,
-                command.latitude(),
-                command.longitude()
-        );
-        PostEntity post = new PostEntity(
-                postId,
-                userId,
-                title,
-                photoUrl,
-                description,
-                animalType.getId(),
-                createdAt,
-                createdAt,
-                status.getId(),
-                false,
-                command.approxAge(),
-                command.ageUnit(),
-                PostType.LOST,
-                locationId,
-                command.searchRadiusKm(),
-                command.lostAt()
-        );
-
-        locationRepository.save(location);
-        postRepository.save(post);
-
-        return new LostReportResult(
-                postId,
-                title,
-                description,
-                animalTypeTitle,
-                command.lostAt(),
-                command.latitude(),
-                command.longitude(),
-                command.searchRadiusKm(),
-                command.approxAge(),
-                command.ageUnit(),
-                photoUrl,
-                status.getTitle(),
-                createdAt
-        );
+        PersistenceAttempt attempt = new PersistenceAttempt();
+        try {
+            return persistenceService.persist(
+                    userId, command, postId, locationId, title, description, animalType.getId(),
+                    animalTypeTitle, status.getId(), status.getTitle(), createdAt, photoUrl, photoPublicId,
+                    attempt
+            );
+        } catch (RuntimeException failure) {
+            if (photoPublicId == null) {
+                throw failure;
+            }
+            if (attempt.status() == PersistenceAttempt.Status.ROLLED_BACK
+                    || attempt.status() == PersistenceAttempt.Status.NOT_STARTED) {
+                imageUploadService.delete(publicId, failure);
+                throw failure;
+            }
+            if (attempt.status() == PersistenceAttempt.Status.COMMITTED && attempt.result() != null) {
+                return attempt.result();
+            }
+            try {
+                if (persistenceService.existsWithPhoto(postId, photoPublicId) && attempt.result() != null) {
+                    attempt.status(PersistenceAttempt.Status.COMMITTED);
+                    return attempt.result();
+                }
+            } catch (RuntimeException verificationFailure) {
+                failure.addSuppressed(verificationFailure);
+                LOGGER.error("Could not verify report transaction for postId={} photoPublicId={}",
+                        postId, photoPublicId, verificationFailure);
+            }
+            LOGGER.error("Report transaction outcome remains uncertain for postId={} photoPublicId={}",
+                    postId, photoPublicId, failure);
+            throw new LostReportCreationUncertainException(failure);
+        }
     }
 
     private void validate(CreateLostReportCommand command, Instant createdAt) {
@@ -135,7 +139,6 @@ public class LostReportService {
         validateDecimalPlaces(errors, "longitude", command.longitude(), 6);
         validateSearchRadius(errors, command.searchRadiusKm());
         validateApproximateAge(errors, command);
-        validatePhotoUrl(errors, command.photoUrl());
 
         if (!errors.isEmpty()) {
             throw new InvalidLostReportException(errors);
@@ -203,29 +206,6 @@ public class LostReportService {
                 errors.put("approxAge", "must be a positive integer");
             }
         }
-    }
-
-    private void validatePhotoUrl(Map<String, String> errors, String rawPhotoUrl) {
-        String photoUrl = normalizeOptional(rawPhotoUrl);
-        if (photoUrl == null) {
-            return;
-        }
-        if (photoUrl.length() > 2048) {
-            errors.put("photoUrl", "must not exceed 2048 characters");
-            return;
-        }
-        try {
-            URI uri = URI.create(photoUrl);
-            if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null) {
-                errors.put("photoUrl", "must be an absolute HTTPS URL");
-            }
-        } catch (IllegalArgumentException exception) {
-            errors.put("photoUrl", "must be an absolute HTTPS URL");
-        }
-    }
-
-    private String normalizeOptional(String value) {
-        return value == null || value.isBlank() ? null : value.trim();
     }
 
     private InvalidLostReportException invalid(String field, String message) {
