@@ -41,4 +41,9 @@ public class LocationEntity {
     public BigDecimal getLongitude() {
         return longitude;
     }
+
+    public void updateCoordinates(BigDecimal latitude, BigDecimal longitude) {
+        this.latitude = latitude;
+        this.longitude = longitude;
+    }
 }

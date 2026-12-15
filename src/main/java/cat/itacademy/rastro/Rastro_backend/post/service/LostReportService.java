@@ -134,7 +134,7 @@ public class LostReportService {
         }
     }
 
-    private void validate(CreateLostReportCommand command, Instant createdAt) {
+    void validate(CreateLostReportCommand command, Instant createdAt) {
         Map<String, String> errors = new LinkedHashMap<>();
 
         validateRequiredText(errors, "title", command.title());

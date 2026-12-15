@@ -52,10 +52,12 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.startsWith;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -66,6 +68,9 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.when;
 
 @Testcontainers
@@ -509,7 +514,20 @@ class LostReportEndToEndIntegrationTest {
                 ).value("#/components/schemas/ApiErrorResponse"))
                 .andExpect(jsonPath("$.paths['/api/v1/lost-reports'].post.responses['413']").exists())
                 .andExpect(jsonPath("$.paths['/api/v1/lost-reports'].post.responses['415']").exists())
-                .andExpect(jsonPath("$.paths['/api/v1/lost-reports'].post.responses['503']").exists());
+                .andExpect(jsonPath("$.paths['/api/v1/lost-reports'].post.responses['503']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/lost-reports/{id}/edit'].get").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/lost-reports/{id}/edit'].get.security[0].bearerAuth").isArray())
+                .andExpect(jsonPath("$.paths['/api/v1/lost-reports/{id}'].put.security[0].bearerAuth").isArray())
+                .andExpect(jsonPath("$.paths['/api/v1/lost-reports/{id}'].put.requestBody.content['application/json']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/lost-reports/{id}'].put.requestBody.content['multipart/form-data']").exists())
+                .andExpect(jsonPath(
+                        "$.paths['/api/v1/lost-reports/{id}'].put.requestBody.content['multipart/form-data'].encoding.report.contentType"
+                ).value("application/json"))
+                .andExpect(jsonPath("$.components.schemas.UpdateLostReportMultipartRequest.properties.photo.format").value("binary"))
+                .andExpect(jsonPath("$.components.schemas.UpdateLostReportRequest.properties.photoAction.enum").value(containsInAnyOrder("KEEP", "REPLACE", "REMOVE")))
+                .andExpect(jsonPath("$.components.schemas.EditLostReportResponse.properties.createdAt").exists())
+                .andExpect(jsonPath("$.components.schemas.UpdateLostReportRequest.properties.createdAt").doesNotExist())
+                .andExpect(jsonPath("$.components.schemas.UpdateLostReportJsonRequest.properties.createdAt").doesNotExist());
     }
 
     @Test
@@ -635,6 +653,459 @@ class LostReportEndToEndIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.content[0].id").value(expectedOrder.get(1).toString()))
                 .andExpect(jsonPath("$.totalElements").value(2));
+    }
+
+    @Test
+    void shouldReturnOriginalEditDataOnlyToTheAuthenticatedOwner() throws Exception {
+        insertUser(USER_ID);
+        mockMvc.perform(multipart("/api/v1/lost-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .file(reportPart(validRequestWithAge("4", "YEARS").replaceFirst("\\}$",
+                                ", \"ownerContactAllowed\": true }"))))
+                .andExpect(status().isCreated());
+        UUID reportId = storedReport().id();
+
+        mockMvc.perform(get("/api/v1/lost-reports/{id}/edit", reportId))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/v1/lost-reports/{id}/edit", reportId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(MISSING_USER_ID))))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(get("/api/v1/lost-reports/{id}/edit", UUID.randomUUID())
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))))
+                .andExpect(status().isNotFound());
+
+        mockMvc.perform(get("/api/v1/lost-reports/{id}/edit", reportId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+                .andExpect(jsonPath("$.id").value(reportId.toString()))
+                .andExpect(jsonPath("$.createdAt").value(storedReport().createdDate().toString()))
+                .andExpect(jsonPath("$.latitude").value(41.3874))
+                .andExpect(jsonPath("$.longitude").value(2.1686))
+                .andExpect(jsonPath("$.approxAge").value(4))
+                .andExpect(jsonPath("$.ageUnit").value("YEARS"))
+                .andExpect(jsonPath("$.ownerContactAllowed").value(true))
+                .andExpect(jsonPath("$.photoPublicId").doesNotExist())
+                .andExpect(jsonPath("$.userId").doesNotExist());
+    }
+
+    @Test
+    void shouldUpdateOwnedReportTransactionallyPreservingPhotoAndAllowRevokeContactConsent() throws Exception {
+        insertUser(USER_ID, "+34600111222");
+        byte[] png = pngBytes();
+        when(imageClient.upload(any(), any(), any())).thenAnswer(invocation -> {
+            ImagePublicId publicId = invocation.getArgument(0);
+            return new StoredImage(publicId, "https://res.cloudinary.com/demo/kept-photo.png");
+        });
+        mockMvc.perform(multipart("/api/v1/lost-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .file(reportPart(validRequestWithAge("4", "YEARS").replaceFirst("\\}$",
+                                ", \"ownerContactAllowed\": true }")))
+                        .file(new MockMultipartFile("photo", "pet.png", "image/png", png)))
+                .andExpect(status().isCreated());
+        StoredReport before = storedReport();
+        UUID reportId = before.id();
+        String oldPhotoUrl = before.photo();
+        String oldPublicId = before.photoPublicId();
+
+        mockMvc.perform(put("/api/v1/lost-reports/{id}", reportId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(validUpdateRequest("Updated lost cat", "Updated description", "CAT",
+                                "2026-11-18T16:45:00Z", "42.123456", "3.654321", "10.00",
+                                "null", "null", false)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.title").value("Updated lost cat"))
+                .andExpect(jsonPath("$.animalType").value("CAT"))
+                .andExpect(jsonPath("$.approximateLatitude").value(42.12))
+                .andExpect(jsonPath("$.photoUrl").value(oldPhotoUrl))
+                .andExpect(jsonPath("$.isOwner").value(true))
+                .andExpect(jsonPath("$.photoPublicId").doesNotExist());
+
+        StoredReport updated = storedReport();
+        assertEquals(reportId, updated.id());
+        assertEquals(before.userId(), updated.userId());
+        assertEquals(before.createdDate(), updated.createdDate());
+        assertEquals(before.locationId(), updated.locationId());
+        assertEquals(oldPhotoUrl, updated.photo());
+        assertEquals(oldPublicId, updated.photoPublicId());
+        assertEquals("Updated lost cat", updated.title());
+        assertEquals("CAT", updated.animalType());
+        assertNull(updated.approxAge());
+        assertNull(updated.ageUnit());
+        assertEquals(new BigDecimal("42.123456"), updated.latitude());
+        assertEquals(new BigDecimal("3.654321"), updated.longitude());
+        assertEquals(new BigDecimal("10.00"), updated.searchRadius());
+
+        mockMvc.perform(get("/api/v1/lost-reports/{id}/edit", reportId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.latitude").value(42.123456))
+                .andExpect(jsonPath("$.approxAge").doesNotExist())
+                .andExpect(jsonPath("$.ownerContactAllowed").value(false));
+        String grantConsent = validUpdateRequest("Updated lost cat", "Updated description", "CAT",
+                "2026-11-18T16:45:00Z", "42.123456", "3.654321", "10.00",
+                "null", "null", true);
+        mockMvc.perform(put("/api/v1/lost-reports/{id}", reportId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .contentType(MediaType.APPLICATION_JSON).content(grantConsent))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/v1/lost-reports/{id}/contact", reportId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(MISSING_USER_ID))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.phoneNumber").value("+34600111222"));
+        mockMvc.perform(put("/api/v1/lost-reports/{id}", reportId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(validUpdateRequest("Updated lost cat", "Updated description", "CAT",
+                                "2026-11-18T16:45:00Z", "42.123456", "3.654321", "10.00",
+                                "null", "null", false)))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/v1/lost-reports/{id}/contact", reportId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(MISSING_USER_ID))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.phoneNumber").value(org.hamcrest.Matchers.nullValue()));
+        verify(imageClient).upload(any(), any(), any());
+        verify(imageClient, never()).delete(any());
+    }
+
+    @Test
+    void shouldRejectInvalidProtectedAndUnauthorizedUpdatesWithoutPartialChanges() throws Exception {
+        insertUser(USER_ID);
+        mockMvc.perform(multipart("/api/v1/lost-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .file(reportPart(validRequestWithoutOptionals())))
+                .andExpect(status().isCreated());
+        StoredReport before = storedReport();
+        UUID reportId = before.id();
+
+        mockMvc.perform(put("/api/v1/lost-reports/{id}", reportId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(validUpdateRequest(" ", "Updated description", "DOG",
+                                "2026-11-18T16:45:00Z", "91.000000", "3.654321", "0",
+                                "null", "null", true)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+
+        String protectedRequest = validUpdateRequest("Changed", "Changed", "DOG",
+                "2026-11-18T16:45:00Z", "41.000000", "2.000000", "5.00",
+                "null", "null", false).replaceFirst("\\}$", ", \"ownerId\": \"" + MISSING_USER_ID + "\" }");
+        mockMvc.perform(put("/api/v1/lost-reports/{id}", reportId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .contentType(MediaType.APPLICATION_JSON).content(protectedRequest))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+
+        String creationDateRequest = validUpdateRequest("Changed", "Changed", "DOG",
+                "2026-11-18T16:45:00Z", "41.000000", "2.000000", "5.00",
+                "null", "null", false).replaceFirst("\\}$", ", \"createdAt\": \"2026-11-17T00:00:00Z\" }");
+        mockMvc.perform(put("/api/v1/lost-reports/{id}", reportId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .contentType(MediaType.APPLICATION_JSON).content(creationDateRequest))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+
+        mockMvc.perform(put("/api/v1/lost-reports/{id}", reportId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(validUpdateRequest("Changed", "Changed", "DOG",
+                                "2026-11-18T16:45:00Z", "41.000000", "2.000000", "5.00",
+                                "null", "null", false)))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(put("/api/v1/lost-reports/{id}", reportId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(MISSING_USER_ID)))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(validUpdateRequest("Changed", "Changed", "DOG",
+                                "2026-11-18T16:45:00Z", "41.000000", "2.000000", "5.00",
+                                "null", "null", false)))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(put("/api/v1/lost-reports/{id}", UUID.randomUUID())
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(validUpdateRequest("Changed", "Changed", "DOG",
+                                "2026-11-18T16:45:00Z", "41.000000", "2.000000", "5.00",
+                                "null", "null", false)))
+                .andExpect(status().isNotFound());
+
+        StoredReport after = storedReport();
+        assertEquals(before.title(), after.title());
+        assertEquals(before.description(), after.description());
+        assertEquals(before.latitude(), after.latitude());
+        assertEquals(before.longitude(), after.longitude());
+        assertEquals(before.searchRadius(), after.searchRadius());
+    }
+
+    @Test
+    void shouldAddReplaceAndRemoveReportPhotographsOnlyAfterTheDatabaseUpdateCommits() throws Exception {
+        insertUser(USER_ID);
+        mockMvc.perform(multipart("/api/v1/lost-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .file(reportPart(validRequestWithoutOptionals())))
+                .andExpect(status().isCreated());
+        UUID reportId = storedReport().id();
+        reset(imageClient);
+        when(imageClient.upload(any(), any(), any())).thenAnswer(invocation -> {
+            ImagePublicId publicId = invocation.getArgument(0);
+            return new StoredImage(publicId, "https://res.cloudinary.com/demo/" + publicId.value() + ".png");
+        });
+        java.util.List<String> deletedPublicIds = new java.util.ArrayList<>();
+        doAnswer(invocation -> {
+            ImagePublicId deleted = invocation.getArgument(0);
+            StoredReport current = storedReport();
+            assertFalse(deleted.value().equals(current.photoPublicId()), "cleanup must happen after association changes");
+            deletedPublicIds.add(deleted.value());
+            if (deletedPublicIds.size() == 1) throw new IllegalStateException("simulated Cloudinary cleanup failure");
+            return null;
+        }).when(imageClient).delete(any());
+
+        mockMvc.perform(multipart("/api/v1/lost-reports/{id}", reportId)
+                        .file(reportPart(validMultipartUpdateRequest("REPLACE")))
+                        .file(new MockMultipartFile("photo", "added.png", "image/png", pngBytes()))
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .with(request -> { request.setMethod("PUT"); return request; }))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.photoUrl").isString());
+        StoredReport added = storedReport();
+        assertNotNull(added.photo());
+        assertNotNull(added.photoPublicId());
+        assertTrue(added.photoPublicId().startsWith("rastro/lost-reports/" + reportId + "/"));
+        assertEquals(0, deletedPublicIds.size());
+
+        String firstReplacementId = added.photoPublicId();
+        mockMvc.perform(multipart("/api/v1/lost-reports/{id}", reportId)
+                        .file(reportPart(validMultipartUpdateRequest("REPLACE")))
+                        .file(new MockMultipartFile("photo", "replacement.png", "image/png", pngBytes()))
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .with(request -> { request.setMethod("PUT"); return request; }))
+                .andExpect(status().isOk());
+        StoredReport replaced = storedReport();
+        assertNotEquals(firstReplacementId, replaced.photoPublicId());
+        assertEquals(firstReplacementId, deletedPublicIds.getFirst());
+
+        String replacementId = replaced.photoPublicId();
+        mockMvc.perform(multipart("/api/v1/lost-reports/{id}", reportId)
+                        .file(reportPart(validMultipartUpdateRequest("REMOVE")))
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .with(request -> { request.setMethod("PUT"); return request; }))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.photoUrl").value(org.hamcrest.Matchers.nullValue()));
+        assertNull(storedReport().photo());
+        assertNull(storedReport().photoPublicId());
+        assertEquals(replacementId, deletedPublicIds.getLast());
+        verify(imageClient, times(2)).upload(any(), any(), any());
+        verify(imageClient, times(2)).delete(any());
+    }
+
+    @Test
+    void shouldRejectInvalidPhotographActionsAndUnauthorizedUploadsBeforeCloudinary() throws Exception {
+        insertUser(USER_ID);
+        mockMvc.perform(multipart("/api/v1/lost-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .file(reportPart(validRequestWithoutOptionals())))
+                .andExpect(status().isCreated());
+        UUID reportId = storedReport().id();
+        reset(imageClient);
+        MockMultipartFile image = new MockMultipartFile("photo", "pet.png", "image/png", pngBytes());
+
+        mockMvc.perform(multipart("/api/v1/lost-reports/{id}", reportId)
+                        .file(reportPart(validMultipartUpdateRequest("KEEP")))
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .with(request -> { request.setMethod("PUT"); return request; }))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.photoUrl").value(org.hamcrest.Matchers.nullValue()));
+
+        mockMvc.perform(multipart("/api/v1/lost-reports/{id}", reportId)
+                        .file(reportPart(validMultipartUpdateRequest("KEEP"))).file(image)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .with(request -> { request.setMethod("PUT"); return request; }))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+        mockMvc.perform(multipart("/api/v1/lost-reports/{id}", reportId)
+                        .file(reportPart(validMultipartUpdateRequest("REPLACE")))
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .with(request -> { request.setMethod("PUT"); return request; }))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+        mockMvc.perform(multipart("/api/v1/lost-reports/{id}", reportId)
+                        .file(reportPart(validMultipartUpdateRequest("REMOVE"))).file(image)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .with(request -> { request.setMethod("PUT"); return request; }))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+        mockMvc.perform(multipart("/api/v1/lost-reports/{id}", reportId)
+                        .file(reportPart(validMultipartUpdateRequest("REPLACE")))
+                        .file(new MockMultipartFile("photo", "fake.png", "image/png", new byte[]{1, 2, 3}))
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .with(request -> { request.setMethod("PUT"); return request; }))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_IMAGE"));
+        mockMvc.perform(multipart("/api/v1/lost-reports/{id}", reportId)
+                        .file(reportPart(validMultipartUpdateRequest("REPLACE")))
+                        .file(new MockMultipartFile("photo", "one.png", "image/png", pngBytes()))
+                        .file(new MockMultipartFile("photo", "two.png", "image/png", pngBytes()))
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .with(request -> { request.setMethod("PUT"); return request; }))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+        MockMultipartFile duplicateReportPart = reportPart(validMultipartUpdateRequest("KEEP"));
+        mockMvc.perform(multipart("/api/v1/lost-reports/{id}", reportId)
+                        .file(duplicateReportPart).file(duplicateReportPart)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .with(request -> { request.setMethod("PUT"); return request; }))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+        mockMvc.perform(multipart("/api/v1/lost-reports/{id}", reportId)
+                        .file(reportPart(validMultipartUpdateRequest("KEEP").replaceFirst("\\}$", ", \"photoUrl\": \"https://client.test/photo.jpg\" }")))
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .with(request -> { request.setMethod("PUT"); return request; }))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+        mockMvc.perform(multipart("/api/v1/lost-reports/{id}", reportId)
+                        .file(reportPart(validMultipartUpdateRequest("KEEP").replaceFirst("\\}$",
+                                ", \"createdAt\": \"2026-11-17T00:00:00Z\" }")))
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .with(request -> { request.setMethod("PUT"); return request; }))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+        mockMvc.perform(multipart("/api/v1/lost-reports/{id}", reportId)
+                        .file(reportPart(validMultipartUpdateRequest("REPLACE"))).file(image)
+                        .with(request -> { request.setMethod("PUT"); return request; }))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(multipart("/api/v1/lost-reports/{id}", reportId)
+                        .file(reportPart(validMultipartUpdateRequest("REPLACE"))).file(image)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(MISSING_USER_ID)))
+                        .with(request -> { request.setMethod("PUT"); return request; }))
+                .andExpect(status().isNotFound());
+
+        verifyNoInteractions(imageClient);
+        assertNull(storedReport().photo());
+    }
+
+    @Test
+    void shouldNotDeleteLegacyPhotographsWithoutAManagedCloudinaryPublicId() throws Exception {
+        insertUser(USER_ID);
+        mockMvc.perform(multipart("/api/v1/lost-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .file(reportPart(validRequestWithoutOptionals())))
+                .andExpect(status().isCreated());
+        UUID reportId = storedReport().id();
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement statement = connection.prepareStatement("UPDATE post SET photo = ? WHERE id = ?")) {
+            statement.setString(1, "https://legacy.example.test/old-photo.jpg");
+            statement.setObject(2, reportId);
+            statement.executeUpdate();
+        }
+        reset(imageClient);
+
+        mockMvc.perform(multipart("/api/v1/lost-reports/{id}", reportId)
+                        .file(reportPart(validMultipartUpdateRequest("REMOVE")))
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .with(request -> { request.setMethod("PUT"); return request; }))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.photoUrl").value(org.hamcrest.Matchers.nullValue()));
+
+        assertNull(storedReport().photo());
+        assertNull(storedReport().photoPublicId());
+        verifyNoInteractions(imageClient);
+    }
+
+    @Test
+    void shouldPreserveTheCurrentPhotographWhenReplacementUploadFails() throws Exception {
+        insertUser(USER_ID);
+        when(imageClient.upload(any(), any(), any())).thenAnswer(invocation -> {
+            ImagePublicId publicId = invocation.getArgument(0);
+            return new StoredImage(publicId, "https://res.cloudinary.com/demo/original.png");
+        });
+        mockMvc.perform(multipart("/api/v1/lost-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .file(reportPart(validRequestWithoutOptionals()))
+                        .file(new MockMultipartFile("photo", "original.png", "image/png", pngBytes())))
+                .andExpect(status().isCreated());
+        StoredReport before = storedReport();
+        reset(imageClient);
+        when(imageClient.upload(any(), any(), any()))
+                .thenThrow(new cat.itacademy.rastro.Rastro_backend.image.exception.ImageUploadRequestRejectedException(
+                        new IllegalArgumentException("rejected before upload")));
+
+        mockMvc.perform(multipart("/api/v1/lost-reports/{id}", before.id())
+                        .file(reportPart(validMultipartUpdateRequest("REPLACE")))
+                        .file(new MockMultipartFile("photo", "replacement.png", "image/png", pngBytes()))
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .with(request -> { request.setMethod("PUT"); return request; }))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.code").value("IMAGE_STORAGE_UNAVAILABLE"));
+
+        StoredReport after = storedReport();
+        assertEquals(before.photo(), after.photo());
+        assertEquals(before.photoPublicId(), after.photoPublicId());
+        verify(imageClient, never()).delete(any());
+    }
+
+    @Test
+    void shouldCompensateReplacementImageWhenTheDatabaseUpdateRollsBack() throws Exception {
+        insertUser(USER_ID);
+        when(imageClient.upload(any(), any(), any())).thenAnswer(invocation -> {
+            ImagePublicId publicId = invocation.getArgument(0);
+            return new StoredImage(publicId, "https://res.cloudinary.com/demo/original.png");
+        });
+        mockMvc.perform(multipart("/api/v1/lost-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .file(reportPart(validRequestWithoutOptionals()))
+                        .file(new MockMultipartFile("photo", "original.png", "image/png", pngBytes())))
+                .andExpect(status().isCreated());
+        StoredReport before = storedReport();
+        reset(imageClient);
+        when(imageClient.upload(any(), any(), any())).thenAnswer(invocation -> {
+            ImagePublicId publicId = invocation.getArgument(0);
+            return new StoredImage(publicId, "https://res.cloudinary.com/demo/replacement.png");
+        });
+        java.util.List<ImagePublicId> deleted = new java.util.ArrayList<>();
+        doAnswer(invocation -> {
+            deleted.add(invocation.getArgument(0));
+            assertEquals(before.photoPublicId(), storedReport().photoPublicId());
+            return null;
+        }).when(imageClient).delete(any());
+        try (Connection connection = dataSource.getConnection();
+             Statement statement = connection.createStatement()) {
+            statement.execute("""
+                    CREATE FUNCTION reject_lost_report_update() RETURNS trigger LANGUAGE plpgsql AS $$
+                    BEGIN RAISE EXCEPTION 'simulated report update failure'; END;
+                    $$
+                    """);
+            statement.execute("""
+                    CREATE TRIGGER reject_lost_report_update BEFORE UPDATE ON post
+                    FOR EACH ROW EXECUTE FUNCTION reject_lost_report_update()
+                    """);
+        }
+
+        try {
+            assertThrows(ServletException.class, () -> mockMvc.perform(
+                    multipart("/api/v1/lost-reports/{id}", before.id())
+                            .file(reportPart(validMultipartUpdateRequest("REPLACE")))
+                            .file(new MockMultipartFile("photo", "replacement.png", "image/png", pngBytes()))
+                            .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                            .with(request -> { request.setMethod("PUT"); return request; })
+            ));
+        } finally {
+            try (Connection connection = dataSource.getConnection();
+                 Statement statement = connection.createStatement()) {
+                statement.execute("DROP TRIGGER reject_lost_report_update ON post");
+                statement.execute("DROP FUNCTION reject_lost_report_update()");
+            }
+        }
+
+        assertEquals(1, deleted.size());
+        assertNotEquals(before.photoPublicId(), deleted.getFirst().value());
+        assertTrue(deleted.getFirst().value().startsWith("rastro/lost-reports/" + before.id() + "/"));
+        StoredReport after = storedReport();
+        assertEquals(before.id(), after.id());
+        assertEquals(before.userId(), after.userId());
+        assertEquals(before.title(), after.title());
+        assertEquals(before.locationId(), after.locationId());
+        assertEquals(before.latitude(), after.latitude());
+        assertEquals(before.longitude(), after.longitude());
+        assertEquals(before.photo(), after.photo());
+        assertEquals(before.photoPublicId(), after.photoPublicId());
     }
 
     @Test
@@ -823,6 +1294,42 @@ class LostReportEndToEndIntegrationTest {
                   "searchRadiusKm": 5.00
                 }
                 """;
+    }
+
+    private String validUpdateRequest(
+            String title,
+            String description,
+            String animalType,
+            String lostAt,
+            String latitude,
+            String longitude,
+            String searchRadius,
+            String approxAge,
+            String ageUnit,
+            boolean ownerContactAllowed
+    ) {
+        return """
+                {
+                  "title": "%s",
+                  "description": "%s",
+                  "animalType": "%s",
+                  "lostAt": "%s",
+                  "latitude": %s,
+                  "longitude": %s,
+                  "searchRadiusKm": %s,
+                  "approxAge": %s,
+                  "ageUnit": %s,
+                  "ownerContactAllowed": %s
+                }
+                """.formatted(title, description, animalType, lostAt, latitude, longitude, searchRadius,
+                approxAge, jsonStringOrNull(ageUnit), ownerContactAllowed);
+    }
+
+    private String validMultipartUpdateRequest(String photoAction) {
+        return validUpdateRequest("Lost dog", "Brown dog with a blue collar", "DOG",
+                "2026-11-20T17:30:00Z", "41.387400", "2.168600", "5.00",
+                "null", "null", false).replaceFirst("\\}$",
+                ", \"photoAction\": \"" + photoAction + "\" }");
     }
 
     private MockMultipartFile reportPart(String value) {
