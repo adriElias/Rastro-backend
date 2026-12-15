@@ -237,4 +237,45 @@ public class PostEntity {
     public Instant getLostAt() {
         return lostAt;
     }
+
+    public void updateEditableFields(
+            String title,
+            String description,
+            UUID animalTypeId,
+            Integer approxAge,
+            AgeUnit ageUnit,
+            BigDecimal searchRadius,
+            Instant lostAt,
+            boolean ownerContactAllowed,
+            Instant updatedAt
+    ) {
+        updateEditableFields(title, description, animalTypeId, approxAge, ageUnit, searchRadius, lostAt,
+                ownerContactAllowed, updatedAt, photo, photoPublicId);
+    }
+
+    public void updateEditableFields(
+            String title,
+            String description,
+            UUID animalTypeId,
+            Integer approxAge,
+            AgeUnit ageUnit,
+            BigDecimal searchRadius,
+            Instant lostAt,
+            boolean ownerContactAllowed,
+            Instant updatedAt,
+            String photo,
+            String photoPublicId
+    ) {
+        this.title = title;
+        this.description = description;
+        this.animalTypeId = animalTypeId;
+        this.approxAge = approxAge;
+        this.ageUnit = ageUnit;
+        this.searchRadius = searchRadius;
+        this.lostAt = lostAt;
+        this.ownerContactAllowed = ownerContactAllowed;
+        this.lastUpdate = updatedAt;
+        this.photo = photo;
+        this.photoPublicId = photoPublicId;
+    }
 }

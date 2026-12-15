@@ -3,6 +3,7 @@ package cat.itacademy.rastro.Rastro_backend.post.controller;
 import cat.itacademy.rastro.Rastro_backend.post.service.InvalidLostReportException;
 import cat.itacademy.rastro.Rastro_backend.post.service.LostReportCreationUncertainException;
 import cat.itacademy.rastro.Rastro_backend.post.service.LostReportNotFoundException;
+import cat.itacademy.rastro.Rastro_backend.post.service.LostReportUpdateUncertainException;
 import cat.itacademy.rastro.Rastro_backend.image.exception.ImageTooLargeException;
 import cat.itacademy.rastro.Rastro_backend.image.exception.InvalidImageException;
 import cat.itacademy.rastro.Rastro_backend.image.exception.ImageStorageUnavailableException;
@@ -82,6 +83,11 @@ public class LostReportExceptionHandler {
     ResponseEntity<ApiErrorResponse> handleUncertainCreation() {
         return error(HttpStatus.SERVICE_UNAVAILABLE, "REPORT_CREATION_UNCERTAIN",
                 "The report creation outcome could not be confirmed");
+    }
+
+    @ExceptionHandler(LostReportUpdateUncertainException.class)
+    ResponseEntity<ApiErrorResponse> handleUncertainUpdate(LostReportUpdateUncertainException exception) {
+        return error(HttpStatus.SERVICE_UNAVAILABLE, "REPORT_UPDATE_UNCERTAIN", exception.getMessage());
     }
 
     private ResponseEntity<ApiErrorResponse> error(HttpStatus status, String code, String message) {

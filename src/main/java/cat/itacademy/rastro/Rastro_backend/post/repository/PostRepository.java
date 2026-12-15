@@ -3,10 +3,13 @@ package cat.itacademy.rastro.Rastro_backend.post.repository;
 import cat.itacademy.rastro.Rastro_backend.post.entity.PostEntity;
 import cat.itacademy.rastro.Rastro_backend.post.entity.PostType;
 import cat.itacademy.rastro.Rastro_backend.post.dto.LostReportRow;
+import cat.itacademy.rastro.Rastro_backend.post.entity.PublicationStatusEntity;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.jpa.repository.Lock;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.repository.query.Param;
 
 import java.util.UUID;
@@ -15,6 +18,8 @@ import java.util.Optional;
 public interface PostRepository extends JpaRepository<PostEntity, UUID> {
 
     boolean existsByIdAndPhotoPublicId(UUID id, String photoPublicId);
+
+    boolean existsByPhotoPublicId(String photoPublicId);
 
     @Query(value = """
             select new cat.itacademy.rastro.Rastro_backend.post.dto.LostReportRow(
@@ -67,4 +72,33 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
               and report.owner_contact_allowed = true
             """, nativeQuery = true)
     Optional<String> findConsentedOwnerPhone(@Param("id") UUID id);
+
+    @Query("""
+            select p from PostEntity p, PublicationStatusEntity publication
+            where publication.id = p.publicationStatusId
+              and publication.title = 'ACTIVE'
+              and p.postType = :postType
+              and p.userId = :ownerId
+              and p.id = :id
+            """)
+    Optional<PostEntity> findOwnedActiveReport(
+            @Param("id") UUID id,
+            @Param("ownerId") UUID ownerId,
+            @Param("postType") PostType postType
+    );
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+            select p from PostEntity p, PublicationStatusEntity publication
+            where publication.id = p.publicationStatusId
+              and publication.title = 'ACTIVE'
+              and p.postType = :postType
+              and p.userId = :ownerId
+              and p.id = :id
+            """)
+    Optional<PostEntity> lockOwnedActiveReportForUpdate(
+            @Param("id") UUID id,
+            @Param("ownerId") UUID ownerId,
+            @Param("postType") PostType postType
+    );
 }
