@@ -62,6 +62,17 @@ public class LostReportService {
             String imageContentType,
             byte[] imageBytes
     ) {
+        return create(userId, command, imageFilename, imageContentType, imageBytes, false);
+    }
+
+    public LostReportResult create(
+            UUID userId,
+            CreateLostReportCommand command,
+            String imageFilename,
+            String imageContentType,
+            byte[] imageBytes,
+            boolean ownerContactAllowed
+    ) {
         Instant createdAt = clock.instant();
         validate(command, createdAt);
 
@@ -83,6 +94,13 @@ public class LostReportService {
 
         PersistenceAttempt attempt = new PersistenceAttempt();
         try {
+            if (ownerContactAllowed) {
+                return persistenceService.persist(
+                        userId, command, postId, locationId, title, description, animalType.getId(),
+                        animalTypeTitle, status.getId(), status.getTitle(), createdAt, photoUrl, photoPublicId,
+                        true, attempt
+                );
+            }
             return persistenceService.persist(
                     userId, command, postId, locationId, title, description, animalType.getId(),
                     animalTypeTitle, status.getId(), status.getTitle(), createdAt, photoUrl, photoPublicId,

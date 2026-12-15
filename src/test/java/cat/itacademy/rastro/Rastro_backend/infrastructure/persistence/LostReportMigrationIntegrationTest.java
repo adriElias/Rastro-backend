@@ -158,7 +158,20 @@ class LostReportMigrationIntegrationTest {
     @Test
     void shouldMigrateFromV1ToLatestWithValidatedConstraints() throws SQLException {
         assertEquals("1", versionAfterFirstMigration);
-        assertEquals("4", flyway.info().current().getVersion().getVersion());
+        assertEquals("5", flyway.info().current().getVersion().getVersion());
+
+        try (PreparedStatement statement = connection.prepareStatement("""
+                SELECT data_type, is_nullable, column_default
+                FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'post'
+                  AND column_name = 'owner_contact_allowed'
+                """);
+             ResultSet result = statement.executeQuery()) {
+            assertTrue(result.next());
+            assertEquals("boolean", result.getString("data_type"));
+            assertEquals("NO", result.getString("is_nullable"));
+            assertTrue(result.getString("column_default").contains("false"));
+        }
 
         try (PreparedStatement statement = connection.prepareStatement("""
                 SELECT data_type, is_nullable, column_default
@@ -210,10 +223,10 @@ class LostReportMigrationIntegrationTest {
     @Test
     void shouldAddNullableUniqueCloudinaryIdentifierAndPreserveExistingPhoto() throws SQLException {
         assertEquals("3", versionBeforeFourthMigration);
-        assertEquals("4", flyway.info().current().getVersion().getVersion());
+        assertEquals("5", flyway.info().current().getVersion().getVersion());
 
         try (PreparedStatement statement = connection.prepareStatement("""
-                SELECT photo, photo_public_id
+                 SELECT photo, photo_public_id
                 FROM post
                 WHERE id = ?
                 """)) {
@@ -222,9 +235,21 @@ class LostReportMigrationIntegrationTest {
                 assertTrue(result.next());
                 assertEquals("https://example.com/existing.jpg", result.getString("photo"));
                 assertNull(result.getString("photo_public_id"));
-                assertFalse(result.next());
-            }
-        }
+                 assertFalse(result.next());
+             }
+         }
+
+         try (PreparedStatement statement = connection.prepareStatement("""
+                 SELECT owner_contact_allowed
+                 FROM post
+                 WHERE id = ?
+                 """)) {
+             statement.setObject(1, EXISTING_POST_ID);
+             try (ResultSet result = statement.executeQuery()) {
+                 assertTrue(result.next());
+                 assertFalse(result.getBoolean("owner_contact_allowed"));
+             }
+         }
 
         try (PreparedStatement statement = connection.prepareStatement("""
                 SELECT data_type, character_maximum_length, is_nullable

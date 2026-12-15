@@ -512,6 +512,170 @@ class LostReportEndToEndIntegrationTest {
                 .andExpect(jsonPath("$.paths['/api/v1/lost-reports'].post.responses['503']").exists());
     }
 
+    @Test
+    void shouldListAndShowOnlyPublicReportFieldsWithApproximateLocation() throws Exception {
+        insertUser(USER_ID);
+        mockMvc.perform(multipart("/api/v1/lost-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .file(reportPart(validRequestWithoutOptionals())))
+                .andExpect(status().isCreated());
+        UUID reportId = storedReport().id();
+
+        mockMvc.perform(get("/api/v1/lost-reports").param("page", "0").param("size", "12"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content.length()").value(1))
+                .andExpect(jsonPath("$.page").value(0))
+                .andExpect(jsonPath("$.size").value(12))
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.content[0].id").value(reportId.toString()))
+                .andExpect(jsonPath("$.content[0].approximateLatitude").value(41.39))
+                .andExpect(jsonPath("$.content[0].approximateLongitude").value(2.17))
+                .andExpect(jsonPath("$.content[0].photoPublicId").doesNotExist())
+                .andExpect(jsonPath("$.content[0].userId").doesNotExist());
+
+        mockMvc.perform(get("/api/v1/lost-reports/{id}", reportId))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+                .andExpect(jsonPath("$.id").value(reportId.toString()))
+                .andExpect(jsonPath("$.isOwner").value(false))
+                .andExpect(jsonPath("$.approximateLatitude").value(41.39))
+                .andExpect(jsonPath("$.photoPublicId").doesNotExist())
+                .andExpect(jsonPath("$.userId").doesNotExist());
+
+        mockMvc.perform(get("/api/v1/lost-reports/{id}", reportId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.isOwner").value(true));
+    }
+
+    @Test
+    void shouldRejectInvalidPaginationAndReturnAnEmptyOutOfRangePage() throws Exception {
+        insertUser(USER_ID);
+        for (String[] parameters : List.of(
+                new String[]{"-1", "12"}, new String[]{"0", "0"},
+                new String[]{"0", "51"}, new String[]{"invalid", "12"},
+                new String[]{"0", "invalid"})) {
+            mockMvc.perform(get("/api/v1/lost-reports")
+                            .param("page", parameters[0]).param("size", parameters[1]))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+        }
+
+        mockMvc.perform(get("/api/v1/lost-reports").param("page", "5").param("size", "12"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content.length()").value(0))
+                .andExpect(jsonPath("$.first").value(false))
+                .andExpect(jsonPath("$.last").value(true));
+    }
+
+    @Test
+    void shouldExcludeFoundAndNonActivePublicationsFromLostReportListing() throws Exception {
+        insertUser(USER_ID);
+        mockMvc.perform(multipart("/api/v1/lost-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .file(reportPart(validRequestWithoutOptionals())))
+                .andExpect(status().isCreated());
+        UUID reportId = storedReport().id();
+
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement statement = connection.prepareStatement("UPDATE post SET post_type = 'FOUND' WHERE id = ?")) {
+            statement.setObject(1, reportId);
+            statement.executeUpdate();
+        }
+        mockMvc.perform(get("/api/v1/lost-reports"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(0));
+
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement statement = connection.prepareStatement("""
+                     UPDATE post SET post_type = 'LOST', publication_status_id =
+                         (SELECT id FROM publication_status WHERE title = 'RESOLVED')
+                     WHERE id = ?
+                     """)) {
+            statement.setObject(1, reportId);
+            statement.executeUpdate();
+        }
+        mockMvc.perform(get("/api/v1/lost-reports"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(0));
+        mockMvc.perform(get("/api/v1/lost-reports/{id}", reportId))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("REPORT_NOT_FOUND"));
+    }
+
+    @Test
+    void shouldPaginateInCreatedDateThenIdDescendingOrder() throws Exception {
+        insertUser(USER_ID);
+        for (int index = 0; index < 2; index++) {
+            mockMvc.perform(multipart("/api/v1/lost-reports")
+                            .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                            .file(reportPart(validRequestWithoutOptionals())))
+                    .andExpect(status().isCreated());
+        }
+        List<UUID> reportIds = storedReportIds();
+        OffsetDateTime sharedCreatedAt = OffsetDateTime.parse("2026-12-14T12:00:00Z");
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement statement = connection.prepareStatement("""
+                     UPDATE post SET created_date = ?, last_update = ? WHERE id IN (?, ?)
+                     """)) {
+            statement.setObject(1, sharedCreatedAt);
+            statement.setObject(2, sharedCreatedAt);
+            statement.setObject(3, reportIds.get(0));
+            statement.setObject(4, reportIds.get(1));
+            statement.executeUpdate();
+        }
+        List<UUID> expectedOrder = storedReportIds();
+
+        mockMvc.perform(get("/api/v1/lost-reports").param("page", "0").param("size", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].id").value(expectedOrder.get(0).toString()))
+                .andExpect(jsonPath("$.totalElements").value(2))
+                .andExpect(jsonPath("$.totalPages").value(2));
+        mockMvc.perform(get("/api/v1/lost-reports").param("page", "1").param("size", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].id").value(expectedOrder.get(1).toString()))
+                .andExpect(jsonPath("$.totalElements").value(2));
+    }
+
+    @Test
+    void shouldRequireAuthenticationForContactAndNeverDisclosePhoneWithoutConsent() throws Exception {
+        insertUser(USER_ID, "+34600111222");
+        mockMvc.perform(multipart("/api/v1/lost-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .file(reportPart(validRequestWithoutOptionals())))
+                .andExpect(status().isCreated());
+        UUID reportId = storedReport().id();
+
+        mockMvc.perform(get("/api/v1/lost-reports/{id}/contact", reportId))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/v1/lost-reports/{id}/contact", reportId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+                .andExpect(jsonPath("$.phoneNumber").value(org.hamcrest.Matchers.nullValue()));
+    }
+
+    @Test
+    void shouldDiscloseOwnerPhoneOnlyForAnExplicitlyConsentedReport() throws Exception {
+        insertUser(USER_ID, "+34600111222");
+        String report = validRequestWithoutOptionals().replaceFirst("\\}$",
+                ", \"ownerContactAllowed\": true }");
+        mockMvc.perform(multipart("/api/v1/lost-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .file(reportPart(report)))
+                .andExpect(status().isCreated());
+        UUID reportId = storedReport().id();
+
+        mockMvc.perform(get("/api/v1/lost-reports/{id}", reportId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.phoneNumber").doesNotExist());
+        mockMvc.perform(get("/api/v1/lost-reports/{id}/contact", reportId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(MISSING_USER_ID))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.phoneNumber").value("+34600111222"))
+                .andExpect(jsonPath("$.email").doesNotExist());
+    }
+
     private boolean hasPostUserForeignKeyViolation(Throwable error) {
         for (Throwable current = error; current != null; current = current.getCause()) {
             if (current instanceof SQLException sqlException
@@ -526,13 +690,18 @@ class LostReportEndToEndIntegrationTest {
     }
 
     private void insertUser(UUID userId) throws Exception {
+        insertUser(userId, null);
+    }
+
+    private void insertUser(UUID userId, String phoneNumber) throws Exception {
         try (Connection connection = dataSource.getConnection();
              PreparedStatement statement = connection.prepareStatement("""
-                     INSERT INTO app_user (id, name, last_name, email, password_hash)
-                     VALUES (?, 'Adriana', 'Elias', ?, 'hash')
+                     INSERT INTO app_user (id, name, last_name, email, password_hash, phone_number)
+                     VALUES (?, 'Adriana', 'Elias', ?, 'hash', ?)
                      """)) {
             statement.setObject(1, userId);
             statement.setString(2, userId + "@example.com");
+            statement.setString(3, phoneNumber);
             statement.executeUpdate();
         }
     }
@@ -579,6 +748,16 @@ class LostReportEndToEndIntegrationTest {
                     result.getBigDecimal("latitude"),
                     result.getBigDecimal("longitude")
             );
+        }
+    }
+
+    private List<UUID> storedReportIds() throws Exception {
+        try (Connection connection = dataSource.getConnection();
+             Statement statement = connection.createStatement();
+             ResultSet result = statement.executeQuery("SELECT id FROM post ORDER BY created_date DESC, id DESC")) {
+            java.util.ArrayList<UUID> ids = new java.util.ArrayList<>();
+            while (result.next()) ids.add(result.getObject(1, UUID.class));
+            return ids;
         }
     }
 

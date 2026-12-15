@@ -44,6 +44,28 @@ public class LostReportPersistenceService {
             String photoPublicId,
             PersistenceAttempt attempt
     ) {
+        return persist(userId, command, postId, locationId, title, description, animalTypeId, animalTypeTitle,
+                statusId, statusTitle, createdAt, photoUrl, photoPublicId, false, attempt);
+    }
+
+    @Transactional
+    public LostReportResult persist(
+            UUID userId,
+            CreateLostReportCommand command,
+            UUID postId,
+            UUID locationId,
+            String title,
+            String description,
+            UUID animalTypeId,
+            String animalTypeTitle,
+            UUID statusId,
+            String statusTitle,
+            Instant createdAt,
+            String photoUrl,
+            String photoPublicId,
+            boolean ownerContactAllowed,
+            PersistenceAttempt attempt
+    ) {
         attempt.status(PersistenceAttempt.Status.ACTIVE);
         if (!TransactionSynchronizationManager.isSynchronizationActive()) {
             throw new IllegalStateException("Transaction synchronization is not active");
@@ -82,7 +104,8 @@ public class LostReportPersistenceService {
                 PostType.LOST,
                 locationId,
                 command.searchRadiusKm(),
-                command.lostAt()
+                command.lostAt(),
+                ownerContactAllowed
         ));
 
         LostReportResult result = new LostReportResult(
