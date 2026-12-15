@@ -49,6 +49,9 @@ public record CreateLostReportRequest(
         Integer approxAge,
 
         @Schema(description = "Must be provided with approxAge")
-        AgeUnit ageUnit
+        AgeUnit ageUnit,
+
+        @Schema(description = "Explicit per-report permission to show the owner's phone number to authenticated visitors")
+        Boolean ownerContactAllowed
 ) {
 }

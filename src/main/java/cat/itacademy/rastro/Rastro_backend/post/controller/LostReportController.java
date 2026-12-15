@@ -3,10 +3,15 @@ package cat.itacademy.rastro.Rastro_backend.post.controller;
 import cat.itacademy.rastro.Rastro_backend.post.dto.CreateLostReportRequest;
 import cat.itacademy.rastro.Rastro_backend.post.dto.CreateLostReportResponse;
 import cat.itacademy.rastro.Rastro_backend.post.dto.CreateLostReportMultipartRequest;
+import cat.itacademy.rastro.Rastro_backend.post.dto.LostReportContactResponse;
+import cat.itacademy.rastro.Rastro_backend.post.dto.LostReportPageResponse;
+import cat.itacademy.rastro.Rastro_backend.post.dto.LostReportResponse;
 import cat.itacademy.rastro.Rastro_backend.shared.infrastructure.web.ApiErrorResponse;
 import cat.itacademy.rastro.Rastro_backend.post.service.CreateLostReportCommand;
 import cat.itacademy.rastro.Rastro_backend.post.service.LostReportResult;
 import cat.itacademy.rastro.Rastro_backend.post.service.LostReportService;
+import cat.itacademy.rastro.Rastro_backend.post.service.LostReportReadService;
+import cat.itacademy.rastro.Rastro_backend.post.service.InvalidLostReportException;
 import cat.itacademy.rastro.Rastro_backend.image.exception.UnsupportedImageMediaTypeException;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -20,12 +25,17 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.ServletException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.multipart.MultipartHttpServletRequest;
@@ -37,6 +47,7 @@ import java.io.IOException;
 import java.util.Collection;
 import java.util.Set;
 import java.util.UUID;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api/v1/lost-reports")
@@ -44,19 +55,86 @@ import java.util.UUID;
 public class LostReportController {
 
     private final LostReportService service;
+    private final LostReportReadService readService;
     private final ObjectMapper objectMapper;
     private static final Set<String> REPORT_FIELDS = Set.of(
             "title", "description", "animalType", "lostAt", "latitude", "longitude",
-            "searchRadiusKm", "approxAge", "ageUnit"
+            "searchRadiusKm", "approxAge", "ageUnit", "ownerContactAllowed"
     );
     private static final Set<String> FORBIDDEN_FIELDS = Set.of("photoUrl", "photo_url", "publicId", "public_id");
 
     public LostReportController(
             LostReportService service,
+            LostReportReadService readService,
             ObjectMapper objectMapper
     ) {
         this.service = service;
+        this.readService = readService;
         this.objectMapper = objectMapper;
+    }
+
+    @GetMapping
+    @Operation(summary = "List active lost reports")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Paginated active lost reports"),
+            @ApiResponse(responseCode = "400", description = "Invalid pagination parameters")
+    })
+    public ResponseEntity<LostReportPageResponse> list(
+            @RequestParam(defaultValue = "0") String page,
+            @RequestParam(defaultValue = "12") String size,
+            @AuthenticationPrincipal Jwt jwt
+    ) {
+        int pageNumber = parsePage(page);
+        int pageSize = parseSize(size);
+        UUID viewerId = jwt == null ? null : UUID.fromString(jwt.getSubject());
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(readService.list(pageNumber, pageSize, viewerId));
+    }
+
+    @GetMapping("/{id}")
+    @Operation(summary = "Get an active lost report")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Active lost report"),
+            @ApiResponse(responseCode = "404", description = "Report not found")
+    })
+    public ResponseEntity<LostReportResponse> get(
+            @PathVariable UUID id,
+            @AuthenticationPrincipal Jwt jwt
+    ) {
+        UUID viewerId = jwt == null ? null : UUID.fromString(jwt.getSubject());
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(readService.get(id, viewerId));
+    }
+
+    @GetMapping("/{id}/contact")
+    @Operation(summary = "Get owner contact information", security = @SecurityRequirement(name = "bearerAuth"))
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Owner contact, null unless explicit consent is available"),
+            @ApiResponse(responseCode = "401", description = "Authentication required"),
+            @ApiResponse(responseCode = "404", description = "Report not found")
+    })
+    public ResponseEntity<LostReportContactResponse> getContact(@PathVariable UUID id) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(readService.getContact(id));
+    }
+
+    private int parsePage(String value) {
+        try {
+            int page = Integer.parseInt(value);
+            if (page < 0) throw new NumberFormatException();
+            return page;
+        } catch (NumberFormatException exception) {
+            throw new InvalidLostReportException(Map.of("page", "must be a non-negative integer"));
+        }
+    }
+
+    private int parseSize(String value) {
+        try {
+            int size = Integer.parseInt(value);
+            if (size < 1 || size > LostReportReadService.MAX_PAGE_SIZE) throw new NumberFormatException();
+            return size;
+        } catch (NumberFormatException exception) {
+            throw new InvalidLostReportException(Map.of("size", "must be between 1 and 50"));
+        }
     }
 
     @PostMapping(consumes = "multipart/form-data")
@@ -138,7 +216,7 @@ public class LostReportController {
                 request.searchRadiusKm(),
                 request.approxAge(),
                 request.ageUnit()
-        ), imageFilename, imageContentType, imageBytes);
+        ), imageFilename, imageContentType, imageBytes, Boolean.TRUE.equals(request.ownerContactAllowed()));
         return CreateLostReportResponse.from(result);
     }
 

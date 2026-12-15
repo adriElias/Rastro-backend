@@ -32,6 +32,9 @@ public class PostEntity {
     @Column(name = "photo_public_id", length = 255)
     private String photoPublicId;
 
+    @Column(name = "owner_contact_allowed", nullable = false)
+    private boolean ownerContactAllowed;
+
     @Column(nullable = false)
     private String description;
 
@@ -96,7 +99,7 @@ public class PostEntity {
         this(
                 id, userId, title, photo, null, description, animalTypeId, createdDate,
                 lastUpdate, publicationStatusId, safekeeping, approxAge, ageUnit,
-                postType, locationId, searchRadius, lostAt
+                postType, locationId, searchRadius, lostAt, false
         );
     }
 
@@ -119,11 +122,36 @@ public class PostEntity {
             BigDecimal searchRadius,
             Instant lostAt
     ) {
+        this(id, userId, title, photo, photoPublicId, description, animalTypeId, createdDate, lastUpdate,
+                publicationStatusId, safekeeping, approxAge, ageUnit, postType, locationId, searchRadius, lostAt, false);
+    }
+
+    public PostEntity(
+            UUID id,
+            UUID userId,
+            String title,
+            String photo,
+            String photoPublicId,
+            String description,
+            UUID animalTypeId,
+            Instant createdDate,
+            Instant lastUpdate,
+            UUID publicationStatusId,
+            boolean safekeeping,
+            Integer approxAge,
+            AgeUnit ageUnit,
+            PostType postType,
+            UUID locationId,
+            BigDecimal searchRadius,
+            Instant lostAt,
+            boolean ownerContactAllowed
+    ) {
         this.id = id;
         this.userId = userId;
         this.title = title;
         this.photo = photo;
         this.photoPublicId = photoPublicId;
+        this.ownerContactAllowed = ownerContactAllowed;
         this.description = description;
         this.animalTypeId = animalTypeId;
         this.createdDate = createdDate;
@@ -156,6 +184,10 @@ public class PostEntity {
 
     public String getPhotoPublicId() {
         return photoPublicId;
+    }
+
+    public boolean isOwnerContactAllowed() {
+        return ownerContactAllowed;
     }
 
     public String getDescription() {

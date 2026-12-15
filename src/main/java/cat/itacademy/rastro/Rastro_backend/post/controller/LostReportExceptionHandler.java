@@ -2,6 +2,7 @@ package cat.itacademy.rastro.Rastro_backend.post.controller;
 
 import cat.itacademy.rastro.Rastro_backend.post.service.InvalidLostReportException;
 import cat.itacademy.rastro.Rastro_backend.post.service.LostReportCreationUncertainException;
+import cat.itacademy.rastro.Rastro_backend.post.service.LostReportNotFoundException;
 import cat.itacademy.rastro.Rastro_backend.image.exception.ImageTooLargeException;
 import cat.itacademy.rastro.Rastro_backend.image.exception.InvalidImageException;
 import cat.itacademy.rastro.Rastro_backend.image.exception.ImageStorageUnavailableException;
@@ -32,6 +33,13 @@ public class LostReportExceptionHandler {
                 "INVALID_REQUEST",
                 exception.getMessage(),
                 fieldErrors
+        ));
+    }
+
+    @ExceptionHandler(LostReportNotFoundException.class)
+    ResponseEntity<ApiErrorResponse> handleMissingReport() {
+        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(new ApiErrorResponse(
+                "REPORT_NOT_FOUND", "The lost report was not found", List.of()
         ));
     }
 
