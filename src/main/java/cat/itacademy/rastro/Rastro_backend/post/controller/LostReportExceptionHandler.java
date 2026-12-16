@@ -4,6 +4,8 @@ import cat.itacademy.rastro.Rastro_backend.post.service.InvalidLostReportExcepti
 import cat.itacademy.rastro.Rastro_backend.post.service.LostReportCreationUncertainException;
 import cat.itacademy.rastro.Rastro_backend.post.service.LostReportNotFoundException;
 import cat.itacademy.rastro.Rastro_backend.post.service.LostReportUpdateUncertainException;
+import cat.itacademy.rastro.Rastro_backend.post.service.LostReportDeletionConflictException;
+import cat.itacademy.rastro.Rastro_backend.post.service.LostReportDeletionUncertainException;
 import cat.itacademy.rastro.Rastro_backend.image.exception.ImageTooLargeException;
 import cat.itacademy.rastro.Rastro_backend.image.exception.InvalidImageException;
 import cat.itacademy.rastro.Rastro_backend.image.exception.ImageStorageUnavailableException;
@@ -17,6 +19,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
 import java.util.List;
 
@@ -51,6 +54,11 @@ public class LostReportExceptionHandler {
                 "The lost report request is invalid",
                 List.of()
         ));
+    }
+
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    ResponseEntity<ApiErrorResponse> handleInvalidPathParameter() {
+        return error(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "The lost report request is invalid");
     }
 
     @ExceptionHandler(IllegalArgumentException.class)
@@ -88,6 +96,18 @@ public class LostReportExceptionHandler {
     @ExceptionHandler(LostReportUpdateUncertainException.class)
     ResponseEntity<ApiErrorResponse> handleUncertainUpdate(LostReportUpdateUncertainException exception) {
         return error(HttpStatus.SERVICE_UNAVAILABLE, "REPORT_UPDATE_UNCERTAIN", exception.getMessage());
+    }
+
+    @ExceptionHandler(LostReportDeletionConflictException.class)
+    ResponseEntity<ApiErrorResponse> handleDeletionConflict() {
+        return error(HttpStatus.CONFLICT, "REPORT_MODERATION_CONFLICT",
+                "The report cannot be deleted because it has moderation history");
+    }
+
+    @ExceptionHandler(LostReportDeletionUncertainException.class)
+    ResponseEntity<ApiErrorResponse> handleUncertainDeletion() {
+        return error(HttpStatus.SERVICE_UNAVAILABLE, "REPORT_DELETION_UNCERTAIN",
+                "The report deletion outcome could not be confirmed. Do not repeat the request yet");
     }
 
     private ResponseEntity<ApiErrorResponse> error(HttpStatus status, String code, String message) {
