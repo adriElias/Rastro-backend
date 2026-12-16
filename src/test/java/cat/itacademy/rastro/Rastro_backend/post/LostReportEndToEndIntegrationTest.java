@@ -58,6 +58,7 @@ import static org.hamcrest.Matchers.startsWith;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -111,6 +112,7 @@ class LostReportEndToEndIntegrationTest {
     void clearReportsAndUsers() throws Exception {
         try (Connection connection = dataSource.getConnection();
              Statement statement = connection.createStatement()) {
+            statement.executeUpdate("DELETE FROM moderation");
             statement.executeUpdate("DELETE FROM post");
             statement.executeUpdate("DELETE FROM location");
             statement.executeUpdate("DELETE FROM app_user");
@@ -527,7 +529,122 @@ class LostReportEndToEndIntegrationTest {
                 .andExpect(jsonPath("$.components.schemas.UpdateLostReportRequest.properties.photoAction.enum").value(containsInAnyOrder("KEEP", "REPLACE", "REMOVE")))
                 .andExpect(jsonPath("$.components.schemas.EditLostReportResponse.properties.createdAt").exists())
                 .andExpect(jsonPath("$.components.schemas.UpdateLostReportRequest.properties.createdAt").doesNotExist())
-                .andExpect(jsonPath("$.components.schemas.UpdateLostReportJsonRequest.properties.createdAt").doesNotExist());
+                .andExpect(jsonPath("$.components.schemas.UpdateLostReportJsonRequest.properties.createdAt").doesNotExist())
+                .andExpect(jsonPath("$.paths['/api/v1/lost-reports/{id}'].delete.security[0].bearerAuth").isArray())
+                .andExpect(jsonPath("$.paths['/api/v1/lost-reports/{id}'].delete.responses['204']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/lost-reports/{id}'].delete.responses['409']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/lost-reports/{id}'].delete.responses['503']").exists());
+    }
+
+    @Test
+    void shouldDeleteOwnedReportAtomicallyAndMakeItUnavailable() throws Exception {
+        insertUser(USER_ID);
+        mockMvc.perform(multipart("/api/v1/lost-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .file(reportPart(validRequestWithoutOptionals())))
+                .andExpect(status().isCreated());
+        UUID reportId = storedReport().id();
+
+        mockMvc.perform(delete("/api/v1/lost-reports/{id}", reportId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))))
+                .andExpect(status().isNoContent())
+                .andExpect(content().string(""));
+
+        assertEquals(0, countRows("post"));
+        assertEquals(0, countRows("location"));
+        mockMvc.perform(get("/api/v1/lost-reports/{id}", reportId)).andExpect(status().isNotFound());
+        mockMvc.perform(get("/api/v1/lost-reports")).andExpect(jsonPath("$.totalElements").value(0));
+    }
+
+    @Test
+    void shouldRejectUnauthorizedAndIneligibleDeleteWithoutDisclosingOwnership() throws Exception {
+        insertUser(USER_ID);
+        mockMvc.perform(multipart("/api/v1/lost-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .file(reportPart(validRequestWithoutOptionals())))
+                .andExpect(status().isCreated());
+        UUID reportId = storedReport().id();
+
+        mockMvc.perform(delete("/api/v1/lost-reports/{id}", reportId)).andExpect(status().isUnauthorized());
+        mockMvc.perform(delete("/api/v1/lost-reports/{id}", reportId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(MISSING_USER_ID))))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("REPORT_NOT_FOUND"));
+        mockMvc.perform(delete("/api/v1/lost-reports/{id}", UUID.randomUUID())
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(delete("/api/v1/lost-reports/not-a-uuid")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void shouldPreserveReportAndPhotoWhenModerationHistoryExists() throws Exception {
+        insertUser(USER_ID);
+        mockMvc.perform(multipart("/api/v1/lost-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .file(reportPart(validRequestWithoutOptionals())))
+                .andExpect(status().isCreated());
+        StoredReport report = storedReport();
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement statement = connection.prepareStatement("""
+                     INSERT INTO moderation (id, post_id, admin_id, action, reason_date)
+                     VALUES (?, ?, ?, 'REVIEWED', CURRENT_TIMESTAMP)
+                     """)) {
+            statement.setObject(1, UUID.randomUUID());
+            statement.setObject(2, report.id());
+            statement.setObject(3, USER_ID);
+            statement.executeUpdate();
+        }
+
+        mockMvc.perform(delete("/api/v1/lost-reports/{id}", report.id())
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("REPORT_MODERATION_CONFLICT"));
+        assertEquals(1, countRows("post"));
+        assertEquals(1, countRows("location"));
+    }
+
+    @Test
+    void shouldCleanManagedPhotoOnlyAfterConfirmedDeleteAndIgnoreLegacyPhotoUrls() throws Exception {
+        insertUser(USER_ID);
+        when(imageClient.upload(any(), any(), any())).thenAnswer(invocation -> {
+            ImagePublicId publicId = invocation.getArgument(0);
+            return new StoredImage(publicId, "https://res.cloudinary.com/demo/managed.png");
+        });
+        mockMvc.perform(multipart("/api/v1/lost-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .file(reportPart(validRequestWithoutOptionals()))
+                        .file(new MockMultipartFile("photo", "pet.png", "image/png", pngBytes())))
+                .andExpect(status().isCreated());
+        StoredReport report = storedReport();
+        ImagePublicId managedId = new ImagePublicId(report.photoPublicId());
+        reset(imageClient);
+        doAnswer(invocation -> {
+            assertEquals(0, countRows("post"), "photo cleanup must follow database commit");
+            return null;
+        }).when(imageClient).delete(managedId);
+
+        mockMvc.perform(delete("/api/v1/lost-reports/{id}", report.id())
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))))
+                .andExpect(status().isNoContent());
+        verify(imageClient).delete(managedId);
+
+        mockMvc.perform(multipart("/api/v1/lost-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .file(reportPart(validRequestWithoutOptionals())))
+                .andExpect(status().isCreated());
+        StoredReport legacy = storedReport();
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement statement = connection.prepareStatement(
+                     "UPDATE post SET photo = ?, photo_public_id = NULL WHERE id = ?")) {
+            statement.setString(1, "https://external.example/legacy.jpg");
+            statement.setObject(2, legacy.id());
+            statement.executeUpdate();
+        }
+        reset(imageClient);
+        mockMvc.perform(delete("/api/v1/lost-reports/{id}", legacy.id())
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))))
+                .andExpect(status().isNoContent());
+        verify(imageClient, never()).delete(any());
     }
 
     @Test

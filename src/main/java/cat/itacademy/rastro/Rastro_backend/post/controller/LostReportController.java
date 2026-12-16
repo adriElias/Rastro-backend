@@ -18,6 +18,7 @@ import cat.itacademy.rastro.Rastro_backend.post.service.LostReportService;
 import cat.itacademy.rastro.Rastro_backend.post.service.LostReportReadService;
 import cat.itacademy.rastro.Rastro_backend.post.service.InvalidLostReportException;
 import cat.itacademy.rastro.Rastro_backend.post.service.LostReportUpdateService;
+import cat.itacademy.rastro.Rastro_backend.post.service.LostReportDeletionService;
 import cat.itacademy.rastro.Rastro_backend.image.exception.UnsupportedImageMediaTypeException;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -43,6 +44,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
@@ -65,6 +67,7 @@ public class LostReportController {
     private final LostReportService service;
     private final LostReportReadService readService;
     private final LostReportUpdateService updateService;
+    private final LostReportDeletionService deletionService;
     private final ObjectMapper objectMapper;
     private static final Set<String> REPORT_FIELDS = Set.of(
             "title", "description", "animalType", "lostAt", "latitude", "longitude",
@@ -84,12 +87,29 @@ public class LostReportController {
             LostReportService service,
             LostReportReadService readService,
             LostReportUpdateService updateService,
+            LostReportDeletionService deletionService,
             ObjectMapper objectMapper
     ) {
         this.service = service;
         this.readService = readService;
         this.updateService = updateService;
+        this.deletionService = deletionService;
         this.objectMapper = objectMapper;
+    }
+
+    @DeleteMapping("/{id}")
+    @Operation(summary = "Delete an owned active lost report", security = @SecurityRequirement(name = "bearerAuth"))
+    @ApiResponses({
+            @ApiResponse(responseCode = "204", description = "Lost report deleted"),
+            @ApiResponse(responseCode = "400", description = "Malformed report identifier"),
+            @ApiResponse(responseCode = "401", description = "Authentication required"),
+            @ApiResponse(responseCode = "404", description = "Report not found or not owned by this user"),
+            @ApiResponse(responseCode = "409", description = "Moderation history prevents deletion"),
+            @ApiResponse(responseCode = "503", description = "Deletion outcome could not be confirmed")
+    })
+    public ResponseEntity<Void> delete(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt) {
+        deletionService.delete(id, UUID.fromString(jwt.getSubject()));
+        return ResponseEntity.noContent().build();
     }
 
     @GetMapping("/{id}/edit")

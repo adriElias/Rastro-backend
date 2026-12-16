@@ -21,6 +21,9 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
 
     boolean existsByPhotoPublicId(String photoPublicId);
 
+    @Query(value = "select exists(select 1 from moderation where post_id = :reportId)", nativeQuery = true)
+    boolean existsModerationHistory(@Param("reportId") UUID reportId);
+
     @Query(value = """
             select new cat.itacademy.rastro.Rastro_backend.post.dto.LostReportRow(
                 p.id, p.userId, p.title, p.description, animal.title, p.approxAge, p.ageUnit,
