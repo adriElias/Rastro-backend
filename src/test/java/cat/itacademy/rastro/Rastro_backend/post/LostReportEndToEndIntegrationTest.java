@@ -152,6 +152,127 @@ class LostReportEndToEndIntegrationTest {
     }
 
     @Test
+    void shouldCreateFoundReportWithExactCreatorCoordinatesAndPersistSafekeeping() throws Exception {
+        insertUser(USER_ID);
+        String report = """
+                {
+                  "title": "Found dog",
+                  "description": "Brown dog near the park",
+                  "animalType": "DOG",
+                  "foundAt": "2026-12-15T17:30:00+01:00",
+                  "latitude": 41.387400,
+                  "longitude": 2.168600,
+                  "searchRadiusKm": 5.00,
+                  "isSafekeeping": true,
+                  "ownerContactAllowed": true
+                }
+                """;
+
+        mockMvc.perform(multipart("/api/v1/found-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .file(reportPart(report)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.animalType").value("DOG"))
+                .andExpect(jsonPath("$.isSafekeeping").value(true))
+                .andExpect(jsonPath("$.ownerContactAllowed").value(true))
+                .andExpect(jsonPath("$.latitude").value(41.3874))
+                .andExpect(jsonPath("$.longitude").value(2.1686))
+                .andExpect(jsonPath("$.status").value("ACTIVE"))
+                .andExpect(jsonPath("$.foundAt").value("2026-12-15T16:30:00Z"));
+
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement statement = connection.prepareStatement("""
+                     SELECT p.post_type, p.found_at, p.lost_at, p.is_safekeeping,
+                            p.owner_contact_allowed, p.user_id, l.latitude, l.longitude
+                     FROM post p JOIN location l ON l.id = p.location_id
+                     WHERE p.post_type = 'FOUND'
+                     """);
+             ResultSet result = statement.executeQuery()) {
+            assertTrue(result.next());
+            assertEquals("FOUND", result.getString("post_type"));
+            assertEquals(Instant.parse("2026-12-15T16:30:00Z"), result.getObject("found_at", OffsetDateTime.class).toInstant());
+            assertNull(result.getObject("lost_at"));
+            assertTrue(result.getBoolean("is_safekeeping"));
+            assertTrue(result.getBoolean("owner_contact_allowed"));
+            assertEquals(USER_ID, result.getObject("user_id", UUID.class));
+            assertEquals(new BigDecimal("41.387400"), result.getBigDecimal("latitude"));
+            assertEquals(new BigDecimal("2.168600"), result.getBigDecimal("longitude"));
+            assertFalse(result.next());
+        }
+    }
+
+    @Test
+    void shouldRequireAuthenticationAndExplicitSafekeepingForFoundCreation() throws Exception {
+        insertUser(USER_ID);
+        String withoutSafekeeping = """
+                {"title":"Found dog","description":"Description","animalType":"DOG",
+                 "foundAt":"2026-12-15T17:30:00Z","latitude":41.3,"longitude":2.1,"searchRadiusKm":5}
+                """;
+
+        mockMvc.perform(multipart("/api/v1/found-reports").file(reportPart(withoutSafekeeping)))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(multipart("/api/v1/found-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .file(reportPart(withoutSafekeeping)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_REQUEST"))
+                .andExpect(jsonPath("$.fieldErrors[0].field").value("isSafekeeping"));
+        assertEquals(0, countRows("post"));
+        verifyNoInteractions(imageClient);
+    }
+
+    @Test
+    void shouldUploadOptionalFoundPhotographIntoItsOwnManagedNamespace() throws Exception {
+        insertUser(USER_ID);
+        when(imageClient.upload(any(), eq(ImageFormat.PNG), any())).thenAnswer(invocation -> {
+            ImagePublicId publicId = invocation.getArgument(0);
+            return new StoredImage(publicId,
+                    "https://res.cloudinary.com/demo/image/upload/" + publicId.value() + ".png");
+        });
+        String report = """
+                {"title":"Found cat","description":"Black cat near the square","animalType":"CAT",
+                 "foundAt":"2026-12-15T10:00:00Z","latitude":41.3,"longitude":2.1,
+                 "searchRadiusKm":1,"isSafekeeping":false}
+                """;
+
+        mockMvc.perform(multipart("/api/v1/found-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .file(reportPart(report))
+                        .file(new MockMultipartFile("photo", "found.png", "image/png", pngBytes())))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.photoUrl").value(startsWith("https://res.cloudinary.com/")))
+                .andExpect(jsonPath("$.isSafekeeping").value(false));
+
+        ArgumentCaptor<ImagePublicId> publicId = ArgumentCaptor.forClass(ImagePublicId.class);
+        verify(imageClient).upload(publicId.capture(), eq(ImageFormat.PNG), any());
+        assertTrue(publicId.getValue().value().startsWith("rastro/found-reports/"));
+        assertEquals(1, countRows("post"));
+    }
+
+    @Test
+    void shouldRejectProtectedFoundFieldsAndNonBooleanSafekeepingBeforeUploading() throws Exception {
+        insertUser(USER_ID);
+        String valid = """
+                {"title":"Found cat","description":"Description","animalType":"CAT",
+                 "foundAt":"2026-12-15T10:00:00Z","latitude":41.3,"longitude":2.1,
+                 "searchRadiusKm":1,"isSafekeeping":false}
+                """;
+
+        for (String invalid : java.util.List.of(
+                valid.replaceFirst("\\}$", ", \"userId\": \"" + UUID.randomUUID() + "\" }"),
+                valid.replace("\"isSafekeeping\":false", "\"isSafekeeping\":\"false\"")
+        )) {
+            mockMvc.perform(multipart("/api/v1/found-reports")
+                            .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                            .file(reportPart(invalid)))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+        }
+        assertEquals(0, countRows("post"));
+        verifyNoInteractions(imageClient);
+    }
+
+    @Test
     void shouldRejectReservedClientImageFieldsWithoutUploading() throws Exception {
         insertUser(USER_ID);
 
@@ -713,7 +834,7 @@ class LostReportEndToEndIntegrationTest {
         UUID reportId = storedReport().id();
 
         try (Connection connection = dataSource.getConnection();
-             PreparedStatement statement = connection.prepareStatement("UPDATE post SET post_type = 'FOUND' WHERE id = ?")) {
+             PreparedStatement statement = connection.prepareStatement("UPDATE post SET post_type = 'FOUND', lost_at = NULL, found_at = created_date WHERE id = ?")) {
             statement.setObject(1, reportId);
             statement.executeUpdate();
         }
@@ -723,7 +844,7 @@ class LostReportEndToEndIntegrationTest {
 
         try (Connection connection = dataSource.getConnection();
              PreparedStatement statement = connection.prepareStatement("""
-                     UPDATE post SET post_type = 'LOST', publication_status_id =
+                     UPDATE post SET post_type = 'LOST', found_at = NULL, lost_at = '2026-11-20T17:30:00Z', publication_status_id =
                          (SELECT id FROM publication_status WHERE title = 'RESOLVED')
                      WHERE id = ?
                      """)) {

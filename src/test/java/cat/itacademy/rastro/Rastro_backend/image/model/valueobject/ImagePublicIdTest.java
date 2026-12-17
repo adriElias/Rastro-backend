@@ -18,6 +18,14 @@ class ImagePublicIdTest {
     }
 
     @Test
+    void shouldUseAnIndependentManagedNamespaceForFoundReports() {
+        UUID reportId = UUID.fromString("97acb624-6dc7-4e3d-8088-e8172c933a58");
+
+        assertEquals("rastro/found-reports/97acb624-6dc7-4e3d-8088-e8172c933a58",
+                ImagePublicId.forFoundReport(reportId).value());
+    }
+
+    @Test
     void shouldAcceptAValidGenericPublicIdWithoutBindingTheTypeToLostReports() {
         assertEquals("assets/animal-photos/photo_01", new ImagePublicId("assets/animal-photos/photo_01").value());
     }
