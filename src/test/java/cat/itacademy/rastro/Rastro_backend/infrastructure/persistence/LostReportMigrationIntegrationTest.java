@@ -158,7 +158,7 @@ class LostReportMigrationIntegrationTest {
     @Test
     void shouldMigrateFromV1ToLatestWithValidatedConstraints() throws SQLException {
         assertEquals("1", versionAfterFirstMigration);
-        assertEquals("5", flyway.info().current().getVersion().getVersion());
+        assertEquals("6", flyway.info().current().getVersion().getVersion());
 
         try (PreparedStatement statement = connection.prepareStatement("""
                 SELECT data_type, is_nullable, column_default
@@ -185,6 +185,17 @@ class LostReportMigrationIntegrationTest {
             assertEquals("timestamp with time zone", result.getString("data_type"));
             assertEquals("YES", result.getString("is_nullable"));
             assertNull(result.getString("column_default"));
+        }
+
+        try (PreparedStatement statement = connection.prepareStatement("""
+                SELECT data_type, is_nullable
+                FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'post' AND column_name = 'found_at'
+                """);
+             ResultSet result = statement.executeQuery()) {
+            assertTrue(result.next());
+            assertEquals("timestamp with time zone", result.getString("data_type"));
+            assertEquals("YES", result.getString("is_nullable"));
         }
 
         try (PreparedStatement statement = connection.prepareStatement("""
@@ -223,7 +234,7 @@ class LostReportMigrationIntegrationTest {
     @Test
     void shouldAddNullableUniqueCloudinaryIdentifierAndPreserveExistingPhoto() throws SQLException {
         assertEquals("3", versionBeforeFourthMigration);
-        assertEquals("5", flyway.info().current().getVersion().getVersion());
+        assertEquals("6", flyway.info().current().getVersion().getVersion());
 
         try (PreparedStatement statement = connection.prepareStatement("""
                  SELECT photo, photo_public_id
@@ -683,9 +694,10 @@ class LostReportMigrationIntegrationTest {
                     post_type,
                     location_id,
                     search_radius,
-                    lost_at
+                    lost_at,
+                    found_at
                 )
-                VALUES (?, ?, 'Lost animal report', 'Description', ?, ?, ?, ?::post_type_enum, ?, ?, ?)
+                VALUES (?, ?, 'Lost animal report', 'Description', ?, ?, ?, ?::post_type_enum, ?, ?, ?, ?)
                 """)) {
             statement.setObject(1, UUID.randomUUID());
             statement.setObject(2, references.userId());
@@ -696,6 +708,7 @@ class LostReportMigrationIntegrationTest {
             statement.setObject(7, references.locationId());
             statement.setBigDecimal(8, searchRadius);
             statement.setObject(9, lostAt);
+            statement.setObject(10, "FOUND".equals(postType) ? createdDate.minusSeconds(1) : null);
             statement.executeUpdate();
         }
     }

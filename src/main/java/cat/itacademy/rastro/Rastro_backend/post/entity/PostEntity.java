@@ -75,6 +75,9 @@ public class PostEntity {
     @Column(name = "lost_at")
     private Instant lostAt;
 
+    @Column(name = "found_at")
+    private Instant foundAt;
+
     protected PostEntity() {
     }
 
@@ -236,6 +239,14 @@ public class PostEntity {
 
     public Instant getLostAt() {
         return lostAt;
+    }
+
+    public Instant getFoundAt() {
+        return foundAt;
+    }
+
+    public void setFoundAt(Instant foundAt) {
+        this.foundAt = foundAt;
     }
 
     public void updateEditableFields(

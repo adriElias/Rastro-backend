@@ -22,6 +22,13 @@ public record ImagePublicId(String value) {
         return new ImagePublicId("rastro/lost-reports/" + reportId);
     }
 
+    public static ImagePublicId forFoundReport(UUID reportId) {
+        if (reportId == null) {
+            throw new IllegalArgumentException("Report identifier cannot be null");
+        }
+        return new ImagePublicId("rastro/found-reports/" + reportId);
+    }
+
     public static ImagePublicId forLostReportImage(UUID reportId, UUID imageId) {
         if (reportId == null || imageId == null) {
             throw new IllegalArgumentException("Report and image identifiers cannot be null");
