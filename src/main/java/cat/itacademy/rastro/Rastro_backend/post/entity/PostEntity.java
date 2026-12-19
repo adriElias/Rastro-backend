@@ -289,4 +289,33 @@ public class PostEntity {
         this.photo = photo;
         this.photoPublicId = photoPublicId;
     }
+
+    public void updateFoundEditableFields(
+            String title,
+            String description,
+            UUID animalTypeId,
+            Integer approxAge,
+            AgeUnit ageUnit,
+            BigDecimal searchRadius,
+            Instant foundAt,
+            boolean safekeeping,
+            boolean ownerContactAllowed,
+            Instant updatedAt,
+            String photo,
+            String photoPublicId
+    ) {
+        if (postType != PostType.FOUND) throw new IllegalStateException("Only FOUND reports support this mutation");
+        this.title = title;
+        this.description = description;
+        this.animalTypeId = animalTypeId;
+        this.approxAge = approxAge;
+        this.ageUnit = ageUnit;
+        this.searchRadius = searchRadius;
+        this.foundAt = foundAt;
+        this.safekeeping = safekeeping;
+        this.ownerContactAllowed = ownerContactAllowed;
+        this.lastUpdate = updatedAt;
+        this.photo = photo;
+        this.photoPublicId = photoPublicId;
+    }
 }

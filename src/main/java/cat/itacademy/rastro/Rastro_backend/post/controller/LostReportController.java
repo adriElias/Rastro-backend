@@ -9,7 +9,7 @@ import cat.itacademy.rastro.Rastro_backend.post.dto.LostReportResponse;
 import cat.itacademy.rastro.Rastro_backend.post.dto.EditLostReportResponse;
 import cat.itacademy.rastro.Rastro_backend.post.dto.UpdateLostReportRequest;
 import cat.itacademy.rastro.Rastro_backend.post.dto.UpdateLostReportJsonRequest;
-import cat.itacademy.rastro.Rastro_backend.post.dto.LostReportPhotoAction;
+import cat.itacademy.rastro.Rastro_backend.post.dto.ReportPhotoAction;
 import cat.itacademy.rastro.Rastro_backend.post.dto.UpdateLostReportMultipartRequest;
 import cat.itacademy.rastro.Rastro_backend.shared.infrastructure.web.ApiErrorResponse;
 import cat.itacademy.rastro.Rastro_backend.post.service.CreateLostReportCommand;
@@ -229,7 +229,7 @@ public class LostReportController {
             return new UpdateLostReportRequest(
                     parsed.title(), parsed.description(), parsed.animalType(), parsed.lostAt(),
                     parsed.latitude(), parsed.longitude(), parsed.searchRadiusKm(), parsed.approxAge(),
-                    parsed.ageUnit(), parsed.ownerContactAllowed(), LostReportPhotoAction.KEEP
+                    parsed.ageUnit(), parsed.ownerContactAllowed(), ReportPhotoAction.KEEP
             );
         } catch (JacksonException exception) {
             throw new IllegalArgumentException("Update request is not valid JSON", exception);

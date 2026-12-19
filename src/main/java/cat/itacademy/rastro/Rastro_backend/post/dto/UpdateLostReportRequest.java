@@ -27,6 +27,6 @@ public record UpdateLostReportRequest(
         AgeUnit ageUnit,
         Boolean ownerContactAllowed,
         @Schema(allowableValues = {"KEEP", "REPLACE", "REMOVE"})
-        LostReportPhotoAction photoAction
+        ReportPhotoAction photoAction
 ) {
 }

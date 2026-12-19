@@ -47,7 +47,9 @@ public class MultipartExceptionHandler {
             HttpServletRequest request
     ) throws MissingServletRequestPartException {
         rethrowUnlessLostReport(exception, request);
-        return error(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "The lost report request is invalid");
+        String message = request.getRequestURI() != null && request.getRequestURI().contains("/found-reports/")
+                ? "The found report request is invalid" : "The lost report request is invalid";
+        return error(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", message);
     }
 
     @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
@@ -80,8 +82,9 @@ public class MultipartExceptionHandler {
         String contextPath = request.getContextPath();
         String requestUri = request.getRequestURI();
         String path = requestUri == null ? "" : requestUri.substring(contextPath.length());
-        if (!"POST".equalsIgnoreCase(request.getMethod()) || !"/api/v1/lost-reports".equals(path)) {
-            throw exception;
-        }
+        boolean lostCreation = "POST".equalsIgnoreCase(request.getMethod()) && "/api/v1/lost-reports".equals(path);
+        boolean foundMultipart = ("POST".equalsIgnoreCase(request.getMethod()) && "/api/v1/found-reports".equals(path))
+                || ("PUT".equalsIgnoreCase(request.getMethod()) && path.matches("/api/v1/found-reports/[^/]+"));
+        if (!lostCreation && !foundMultipart) throw exception;
     }
 }

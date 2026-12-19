@@ -1,7 +1,7 @@
 package cat.itacademy.rastro.Rastro_backend.post.service;
 
 import cat.itacademy.rastro.Rastro_backend.image.model.StoredImage;
-import cat.itacademy.rastro.Rastro_backend.post.dto.LostReportPhotoAction;
+import cat.itacademy.rastro.Rastro_backend.post.dto.ReportPhotoAction;
 import cat.itacademy.rastro.Rastro_backend.post.dto.UpdateLostReportRequest;
 import cat.itacademy.rastro.Rastro_backend.post.entity.AnimalTypeEntity;
 import cat.itacademy.rastro.Rastro_backend.post.entity.LocationEntity;
@@ -77,10 +77,10 @@ public class LostReportUpdatePersistenceService {
         attempt.previousPhoto(post.getPhoto(), post.getPhotoPublicId());
         String updatedPhoto = post.getPhoto();
         String updatedPublicId = post.getPhotoPublicId();
-        if (request.photoAction() == LostReportPhotoAction.REPLACE) {
+        if (request.photoAction() == ReportPhotoAction.REPLACE) {
             updatedPhoto = replacementImage.secureUrl();
             updatedPublicId = replacementImage.publicId().value();
-        } else if (request.photoAction() == LostReportPhotoAction.REMOVE) {
+        } else if (request.photoAction() == ReportPhotoAction.REMOVE) {
             updatedPhoto = null;
             updatedPublicId = null;
         }
@@ -101,7 +101,7 @@ public class LostReportUpdatePersistenceService {
         if (request.photoAction() == null) {
             throw new InvalidLostReportException(Map.of("photoAction", "must be KEEP, REPLACE or REMOVE"));
         }
-        boolean replace = request.photoAction() == LostReportPhotoAction.REPLACE;
+        boolean replace = request.photoAction() == ReportPhotoAction.REPLACE;
         if (replace != (replacementImage != null)) {
             throw new InvalidLostReportException(Map.of("photoAction", "does not match the supplied photograph"));
         }
