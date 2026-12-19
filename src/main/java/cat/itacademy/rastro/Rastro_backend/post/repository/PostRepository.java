@@ -2,7 +2,7 @@ package cat.itacademy.rastro.Rastro_backend.post.repository;
 
 import cat.itacademy.rastro.Rastro_backend.post.entity.PostEntity;
 import cat.itacademy.rastro.Rastro_backend.post.entity.PostType;
-import cat.itacademy.rastro.Rastro_backend.post.dto.LostReportRow;
+import cat.itacademy.rastro.Rastro_backend.post.dto.PublicReportRow;
 import cat.itacademy.rastro.Rastro_backend.post.entity.PublicationStatusEntity;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.domain.Page;
@@ -25,10 +25,10 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
     boolean existsModerationHistory(@Param("reportId") UUID reportId);
 
     @Query(value = """
-            select new cat.itacademy.rastro.Rastro_backend.post.dto.LostReportRow(
+            select new cat.itacademy.rastro.Rastro_backend.post.dto.PublicReportRow(
                 p.id, p.userId, p.title, p.description, animal.title, p.approxAge, p.ageUnit,
-                p.lostAt, p.searchRadius, p.photo, publication.title, p.createdDate,
-                location.latitude, location.longitude
+                p.lostAt, p.foundAt, p.searchRadius, p.photo, publication.title, p.createdDate,
+                location.latitude, location.longitude, p.safekeeping
             )
             from PostEntity p, AnimalTypeEntity animal, PublicationStatusEntity publication, LocationEntity location
             where p.animalTypeId = animal.id
@@ -46,13 +46,13 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
               and p.postType = :postType
               and publication.title = 'ACTIVE'
             """)
-    Page<LostReportRow> findPublicReports(@Param("postType") PostType postType, Pageable pageable);
+    Page<PublicReportRow> findPublicReports(@Param("postType") PostType postType, Pageable pageable);
 
     @Query("""
-            select new cat.itacademy.rastro.Rastro_backend.post.dto.LostReportRow(
+            select new cat.itacademy.rastro.Rastro_backend.post.dto.PublicReportRow(
                 p.id, p.userId, p.title, p.description, animal.title, p.approxAge, p.ageUnit,
-                p.lostAt, p.searchRadius, p.photo, publication.title, p.createdDate,
-                location.latitude, location.longitude
+                p.lostAt, p.foundAt, p.searchRadius, p.photo, publication.title, p.createdDate,
+                location.latitude, location.longitude, p.safekeeping
             )
             from PostEntity p, AnimalTypeEntity animal, PublicationStatusEntity publication, LocationEntity location
             where p.animalTypeId = animal.id
@@ -62,7 +62,7 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
               and publication.title = 'ACTIVE'
               and p.id = :id
             """)
-    Optional<LostReportRow> findPublicReportById(@Param("id") UUID id, @Param("postType") PostType postType);
+    Optional<PublicReportRow> findPublicReportById(@Param("id") UUID id, @Param("postType") PostType postType);
 
     @Query(value = """
             select owner.phone_number
@@ -70,11 +70,11 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
             join app_user owner on owner.id = report.user_id
             join publication_status publication on publication.id = report.publication_status_id
             where report.id = :id
-              and report.post_type = 'LOST'
+              and report.post_type = CAST(:postType AS post_type_enum)
               and publication.title = 'ACTIVE'
               and report.owner_contact_allowed = true
             """, nativeQuery = true)
-    Optional<String> findConsentedOwnerPhone(@Param("id") UUID id);
+    Optional<String> findConsentedOwnerPhone(@Param("id") UUID id, @Param("postType") String postType);
 
     @Query("""
             select p from PostEntity p, PublicationStatusEntity publication

@@ -3,6 +3,7 @@ package cat.itacademy.rastro.Rastro_backend.post.controller;
 import cat.itacademy.rastro.Rastro_backend.post.service.InvalidLostReportException;
 import cat.itacademy.rastro.Rastro_backend.post.service.LostReportCreationUncertainException;
 import cat.itacademy.rastro.Rastro_backend.post.service.LostReportNotFoundException;
+import cat.itacademy.rastro.Rastro_backend.post.service.ReportPaginationException;
 import cat.itacademy.rastro.Rastro_backend.post.service.LostReportUpdateUncertainException;
 import cat.itacademy.rastro.Rastro_backend.post.service.LostReportDeletionConflictException;
 import cat.itacademy.rastro.Rastro_backend.post.service.LostReportDeletionUncertainException;
@@ -38,6 +39,14 @@ public class LostReportExceptionHandler {
                 exception.getMessage(),
                 fieldErrors
         ));
+    }
+
+    @ExceptionHandler(ReportPaginationException.class)
+    ResponseEntity<ApiErrorResponse> handleInvalidPagination(ReportPaginationException exception) {
+        List<FieldErrorResponse> fieldErrors = exception.fieldErrors().entrySet().stream()
+                .map(entry -> new FieldErrorResponse(entry.getKey(), entry.getValue())).toList();
+        return ResponseEntity.badRequest().body(new ApiErrorResponse(
+                "INVALID_REQUEST", "The lost report request is invalid", fieldErrors));
     }
 
     @ExceptionHandler(LostReportNotFoundException.class)

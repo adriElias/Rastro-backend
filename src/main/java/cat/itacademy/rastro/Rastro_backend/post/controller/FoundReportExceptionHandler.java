@@ -6,6 +6,8 @@ import cat.itacademy.rastro.Rastro_backend.image.exception.InvalidImageException
 import cat.itacademy.rastro.Rastro_backend.image.exception.UnsupportedImageMediaTypeException;
 import cat.itacademy.rastro.Rastro_backend.post.service.FoundReportCreationUncertainException;
 import cat.itacademy.rastro.Rastro_backend.post.service.InvalidFoundReportException;
+import cat.itacademy.rastro.Rastro_backend.post.service.FoundReportNotFoundException;
+import cat.itacademy.rastro.Rastro_backend.post.service.ReportPaginationException;
 import cat.itacademy.rastro.Rastro_backend.shared.infrastructure.web.ApiErrorResponse;
 import cat.itacademy.rastro.Rastro_backend.shared.infrastructure.web.FieldErrorResponse;
 import org.springframework.http.HttpStatus;
@@ -23,6 +25,20 @@ public class FoundReportExceptionHandler {
         List<FieldErrorResponse> fields = exception.fieldErrors().entrySet().stream()
                 .map(entry -> new FieldErrorResponse(entry.getKey(), entry.getValue())).toList();
         return ResponseEntity.badRequest().body(new ApiErrorResponse("INVALID_REQUEST", exception.getMessage(), fields));
+    }
+
+    @ExceptionHandler(FoundReportNotFoundException.class)
+    ResponseEntity<ApiErrorResponse> notFound() {
+        return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                .body(new ApiErrorResponse("REPORT_NOT_FOUND", "The found report was not found", List.of()));
+    }
+
+    @ExceptionHandler(ReportPaginationException.class)
+    ResponseEntity<ApiErrorResponse> invalidPagination(ReportPaginationException exception) {
+        List<FieldErrorResponse> fields = exception.fieldErrors().entrySet().stream()
+                .map(entry -> new FieldErrorResponse(entry.getKey(), entry.getValue())).toList();
+        return ResponseEntity.badRequest().body(new ApiErrorResponse(
+                "INVALID_REQUEST", "The found report request is invalid", fields));
     }
 
     @ExceptionHandler(IllegalArgumentException.class)

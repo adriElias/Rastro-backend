@@ -6,20 +6,20 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.UUID;
 
-public record LostReportRow(
+public record FoundReportResponse(
         UUID id,
-        UUID ownerId,
         String title,
         String description,
         String animalType,
+        Instant foundAt,
+        boolean isSafekeeping,
         Integer approxAge,
         AgeUnit ageUnit,
-        Instant lostAt,
         BigDecimal searchRadiusKm,
         String photoUrl,
         String status,
         Instant createdAt,
-        BigDecimal latitude,
-        BigDecimal longitude
-) {
-}
+        BigDecimal approximateLatitude,
+        BigDecimal approximateLongitude,
+        boolean isOwner
+) {}

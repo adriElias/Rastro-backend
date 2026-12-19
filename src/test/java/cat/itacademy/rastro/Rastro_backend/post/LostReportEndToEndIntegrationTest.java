@@ -805,6 +805,135 @@ class LostReportEndToEndIntegrationTest {
     }
 
     @Test
+    void shouldListAndShowOnlyPublicActiveFoundReportsAndProtectFoundContact() throws Exception {
+        insertUser(USER_ID, "+34600111222");
+        String foundRequest = """
+                {"title":"Found dog","description":"Brown dog near the park","animalType":"DOG",
+                 "foundAt":"2026-12-15T16:30:00Z","latitude":41.387400,"longitude":2.168600,
+                 "searchRadiusKm":5.00,"isSafekeeping":true,"ownerContactAllowed":true}
+                """;
+        mockMvc.perform(multipart("/api/v1/found-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .file(reportPart(foundRequest)))
+                .andExpect(status().isCreated());
+        UUID foundId = reportId("FOUND");
+
+        mockMvc.perform(get("/api/v1/found-reports"))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+                .andExpect(jsonPath("$.content[0].id").value(foundId.toString()))
+                .andExpect(jsonPath("$.content[0].foundAt").value("2026-12-15T16:30:00Z"))
+                .andExpect(jsonPath("$.content[0].isSafekeeping").value(true))
+                .andExpect(jsonPath("$.content[0].approximateLatitude").value(41.39))
+                .andExpect(jsonPath("$.content[0].approximateLongitude").value(2.17))
+                .andExpect(jsonPath("$.content[0].latitude").doesNotExist())
+                .andExpect(jsonPath("$.content[0].lostAt").doesNotExist())
+                .andExpect(jsonPath("$.content[0].ownerContactAllowed").doesNotExist())
+                .andExpect(jsonPath("$.content[0].photoPublicId").doesNotExist())
+                .andExpect(jsonPath("$.content[0].userId").doesNotExist())
+                .andExpect(jsonPath("$.content[0].email").doesNotExist())
+                .andExpect(jsonPath("$.content[0].phoneNumber").doesNotExist());
+
+        mockMvc.perform(get("/api/v1/found-reports/{id}", foundId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.isOwner").value(false));
+        mockMvc.perform(get("/api/v1/found-reports/{id}", foundId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+                .andExpect(jsonPath("$.isOwner").value(true));
+
+        mockMvc.perform(get("/api/v1/found-reports/{id}/contact", foundId))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/v1/found-reports/{id}/contact", foundId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(MISSING_USER_ID))))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+                .andExpect(jsonPath("$.phoneNumber").value("+34600111222"))
+                .andExpect(jsonPath("$.email").doesNotExist());
+
+        mockMvc.perform(get("/api/v1/found-reports").param("page", "-1"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+        mockMvc.perform(get("/api/v1/found-reports").param("page", "5").param("size", "12"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.content.length()").value(0));
+        mockMvc.perform(get("/api/v1/found-reports/{id}", UUID.randomUUID()))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(get("/api/v1/lost-reports/{id}", foundId))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void shouldExcludeInactiveFoundReportsAndFoundReportsFromLostListing() throws Exception {
+        insertUser(USER_ID);
+        mockMvc.perform(multipart("/api/v1/found-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .file(reportPart("""
+                                {"title":"Found cat","description":"Description","animalType":"CAT",
+                                 "foundAt":"2026-12-15T10:00:00Z","latitude":41.3,"longitude":2.1,
+                                 "searchRadiusKm":1,"isSafekeeping":false}
+                                """)))
+                .andExpect(status().isCreated());
+        UUID foundId = reportId("FOUND");
+        mockMvc.perform(get("/api/v1/found-reports/{id}/contact", foundId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.phoneNumber").value(org.hamcrest.Matchers.nullValue()));
+        mockMvc.perform(multipart("/api/v1/lost-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .file(reportPart(validRequestWithoutOptionals())))
+                .andExpect(status().isCreated());
+        UUID lostId = reportId("LOST");
+        mockMvc.perform(get("/api/v1/found-reports")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1));
+        mockMvc.perform(get("/api/v1/found-reports/{id}", lostId)).andExpect(status().isNotFound());
+        mockMvc.perform(get("/api/v1/found-reports/{id}/contact", lostId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(get("/api/v1/lost-reports"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.content[0].id").value(lostId.toString()));
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement statement = connection.prepareStatement("""
+                     UPDATE post SET publication_status_id = (SELECT id FROM publication_status WHERE title = 'RESOLVED')
+                     WHERE id = ?
+                     """)) {
+            statement.setObject(1, foundId);
+            statement.executeUpdate();
+        }
+        mockMvc.perform(get("/api/v1/found-reports"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(0));
+        mockMvc.perform(get("/api/v1/found-reports/{id}", foundId))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(get("/api/v1/found-reports/{id}/contact", foundId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void shouldDocumentFoundPublicAndAuthenticatedReadContractsInOpenApi() throws Exception {
+        mockMvc.perform(get("/v3/api-docs"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.paths['/api/v1/found-reports'].get").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/found-reports/{id}'].get").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/found-reports/{id}/contact'].get").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/found-reports/{id}/contact'].get.security[0].bearerAuth").isArray())
+                .andExpect(jsonPath("$.components.schemas.FoundReportResponse.properties.foundAt").exists())
+                .andExpect(jsonPath("$.components.schemas.FoundReportResponse.properties.isSafekeeping").exists())
+                .andExpect(jsonPath("$.components.schemas.FoundReportResponse.properties.lostAt").doesNotExist());
+    }
+
+    private UUID reportId(String reportType) throws Exception {
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement statement = connection.prepareStatement("SELECT id FROM post WHERE post_type = CAST(? AS post_type_enum)")) {
+            statement.setString(1, reportType);
+            try (ResultSet result = statement.executeQuery()) {
+                if (!result.next()) throw new AssertionError("Expected " + reportType + " report");
+                return result.getObject(1, UUID.class);
+            }
+        }
+    }
+
+    @Test
     void shouldRejectInvalidPaginationAndReturnAnEmptyOutOfRangePage() throws Exception {
         insertUser(USER_ID);
         for (String[] parameters : List.of(
