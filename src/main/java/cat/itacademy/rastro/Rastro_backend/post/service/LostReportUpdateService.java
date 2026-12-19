@@ -4,7 +4,7 @@ import cat.itacademy.rastro.Rastro_backend.image.model.StoredImage;
 import cat.itacademy.rastro.Rastro_backend.image.model.valueobject.ImagePublicId;
 import cat.itacademy.rastro.Rastro_backend.image.service.ImageUploadService;
 import cat.itacademy.rastro.Rastro_backend.post.dto.EditLostReportResponse;
-import cat.itacademy.rastro.Rastro_backend.post.dto.LostReportPhotoAction;
+import cat.itacademy.rastro.Rastro_backend.post.dto.ReportPhotoAction;
 import cat.itacademy.rastro.Rastro_backend.post.dto.UpdateLostReportRequest;
 import cat.itacademy.rastro.Rastro_backend.post.entity.AnimalTypeEntity;
 import cat.itacademy.rastro.Rastro_backend.post.entity.LocationEntity;
@@ -15,8 +15,6 @@ import cat.itacademy.rastro.Rastro_backend.post.repository.LocationRepository;
 import cat.itacademy.rastro.Rastro_backend.post.repository.PostRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.util.Locale;
 import java.util.Map;
@@ -25,8 +23,6 @@ import java.util.UUID;
 
 @Service
 public class LostReportUpdateService {
-
-    private static final Logger LOGGER = LoggerFactory.getLogger(LostReportUpdateService.class);
 
     private final PostRepository postRepository;
     private final LocationRepository locationRepository;
@@ -85,8 +81,8 @@ public class LostReportUpdateService {
 
         StoredImage replacementImage = null;
         ImagePublicId replacementPublicId = null;
-        if (request.photoAction() == LostReportPhotoAction.REPLACE) {
-            replacementPublicId = ImagePublicId.forLostReportImage(id, UUID.randomUUID());
+        if (request.photoAction() == ReportPhotoAction.REPLACE) {
+            replacementPublicId = ReportPhotoUpdateSupport.replacementId(PostType.LOST, id);
             replacementImage = imageUploadService.uploadWithPublicId(
                     replacementPublicId, photoFilename, photoContentType, photoBytes
             );
@@ -98,7 +94,7 @@ public class LostReportUpdateService {
         } catch (RuntimeException failure) {
             if (attempt.status() == UpdatePersistenceAttempt.Status.ROLLED_BACK
                     || attempt.status() == UpdatePersistenceAttempt.Status.NOT_STARTED) {
-                if (replacementPublicId != null) imageUploadService.delete(replacementPublicId, failure);
+                ReportPhotoUpdateSupport.compensateConfirmedRollback(attempt, replacementPublicId, imageUploadService, failure);
                 throw failure;
             }
             if (attempt.status() != UpdatePersistenceAttempt.Status.COMMITTED
@@ -112,7 +108,8 @@ public class LostReportUpdateService {
             throw new LostReportUpdateUncertainException(null);
         }
 
-        cleanupObsoletePhoto(id, request.photoAction(), replacementPublicId, attempt.previousPhotoPublicId());
+        ReportPhotoUpdateSupport.cleanupObsoletePhoto(id, PostType.LOST, request.photoAction(), replacementPublicId,
+                attempt, postRepository, imageUploadService);
     }
 
     private void validateRequest(UpdateLostReportRequest request, PostEntity report, boolean hasPhoto) {
@@ -176,54 +173,18 @@ public class LostReportUpdateService {
                     || post.isOwnerContactAllowed() != request.ownerContactAllowed()) {
                 return false;
             }
-            if (request.photoAction() == LostReportPhotoAction.REPLACE) {
+            if (request.photoAction() == ReportPhotoAction.REPLACE) {
                 return replacementImage != null
                         && replacementImage.publicId().value().equals(post.getPhotoPublicId())
                         && replacementImage.secureUrl().equals(post.getPhoto());
             }
-            if (request.photoAction() == LostReportPhotoAction.REMOVE) {
+            if (request.photoAction() == ReportPhotoAction.REMOVE) {
                 return post.getPhoto() == null && post.getPhotoPublicId() == null;
             }
             return java.util.Objects.equals(post.getPhoto(), attempt.previousPhotoUrl())
                     && java.util.Objects.equals(post.getPhotoPublicId(), attempt.previousPhotoPublicId());
         } catch (RuntimeException verificationFailure) {
             return false;
-        }
-    }
-
-    private void cleanupObsoletePhoto(
-            UUID reportId,
-            LostReportPhotoAction photoAction,
-            ImagePublicId replacementPublicId,
-            String previousPublicId
-    ) {
-        if (photoAction == LostReportPhotoAction.KEEP || previousPublicId == null
-                || previousPublicId.equals(replacementPublicId == null ? null : replacementPublicId.value())) {
-            return;
-        }
-        ImagePublicId managedPublicId = managedPublicId(reportId, previousPublicId);
-        if (managedPublicId == null) return;
-        try {
-            if (postRepository.existsByPhotoPublicId(previousPublicId)) return;
-        } catch (RuntimeException verificationFailure) {
-            LOGGER.error("Unable to verify obsolete report photograph reference reportId={} publicId={} exceptionType={}",
-                    reportId, previousPublicId, verificationFailure.getClass().getSimpleName());
-            return;
-        }
-        imageUploadService.deleteObsolete(managedPublicId);
-    }
-
-    private ImagePublicId managedPublicId(UUID reportId, String storedPublicId) {
-        String reportPrefix = ImagePublicId.forLostReport(reportId).value();
-        if (reportPrefix.equals(storedPublicId)) return new ImagePublicId(storedPublicId);
-        String imagePrefix = reportPrefix + "/";
-        if (!storedPublicId.startsWith(imagePrefix)) return null;
-        String imageId = storedPublicId.substring(imagePrefix.length());
-        try {
-            UUID parsed = UUID.fromString(imageId);
-            return parsed.toString().equals(imageId) ? new ImagePublicId(storedPublicId) : null;
-        } catch (IllegalArgumentException invalidId) {
-            return null;
         }
     }
 

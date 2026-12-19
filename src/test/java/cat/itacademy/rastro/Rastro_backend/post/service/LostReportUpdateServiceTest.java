@@ -3,7 +3,7 @@ package cat.itacademy.rastro.Rastro_backend.post.service;
 import cat.itacademy.rastro.Rastro_backend.image.model.StoredImage;
 import cat.itacademy.rastro.Rastro_backend.image.model.valueobject.ImagePublicId;
 import cat.itacademy.rastro.Rastro_backend.image.service.ImageUploadService;
-import cat.itacademy.rastro.Rastro_backend.post.dto.LostReportPhotoAction;
+import cat.itacademy.rastro.Rastro_backend.post.dto.ReportPhotoAction;
 import cat.itacademy.rastro.Rastro_backend.post.dto.UpdateLostReportRequest;
 import cat.itacademy.rastro.Rastro_backend.post.entity.AnimalTypeEntity;
 import cat.itacademy.rastro.Rastro_backend.post.entity.LocationEntity;
@@ -89,7 +89,7 @@ class LostReportUpdateServiceTest {
         }).when(persistenceService).update(eq(REPORT_ID), eq(OWNER_ID), any(), any(), any());
 
         assertThrows(LostReportUpdateUncertainException.class, () -> service.update(
-                REPORT_ID, OWNER_ID, request(LostReportPhotoAction.REPLACE),
+                REPORT_ID, OWNER_ID, request(ReportPhotoAction.REPLACE),
                 "replacement.png", "image/png", new byte[]{1, 2, 3}
         ));
 
@@ -102,7 +102,7 @@ class LostReportUpdateServiceTest {
         verify(persistenceService).update(eq(REPORT_ID), eq(OWNER_ID), any(), any(), any());
     }
 
-    private UpdateLostReportRequest request(LostReportPhotoAction photoAction) {
+    private UpdateLostReportRequest request(ReportPhotoAction photoAction) {
         return new UpdateLostReportRequest(
                 "Changed title", "Changed description", "DOG", Instant.parse("2026-11-20T10:00:00Z"),
                 new BigDecimal("41.390000"), new BigDecimal("2.170000"), new BigDecimal("5.00"),

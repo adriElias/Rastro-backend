@@ -1,6 +1,6 @@
 package cat.itacademy.rastro.Rastro_backend.post.dto;
 
-public enum LostReportPhotoAction {
+public enum ReportPhotoAction {
     KEEP,
     REPLACE,
     REMOVE

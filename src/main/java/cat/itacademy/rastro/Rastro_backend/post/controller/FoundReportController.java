@@ -7,12 +7,19 @@ import cat.itacademy.rastro.Rastro_backend.post.dto.CreateFoundReportResponse;
 import cat.itacademy.rastro.Rastro_backend.post.dto.FoundReportContactResponse;
 import cat.itacademy.rastro.Rastro_backend.post.dto.FoundReportPageResponse;
 import cat.itacademy.rastro.Rastro_backend.post.dto.FoundReportResponse;
+import cat.itacademy.rastro.Rastro_backend.post.dto.EditFoundReportResponse;
+import cat.itacademy.rastro.Rastro_backend.post.dto.UpdateFoundReportRequest;
+import cat.itacademy.rastro.Rastro_backend.post.dto.UpdateFoundReportJsonRequest;
+import cat.itacademy.rastro.Rastro_backend.post.dto.UpdateFoundReportMultipartRequest;
+import cat.itacademy.rastro.Rastro_backend.post.dto.ReportPhotoAction;
 import cat.itacademy.rastro.Rastro_backend.post.service.CreateFoundReportCommand;
 import cat.itacademy.rastro.Rastro_backend.post.service.FoundReportResult;
 import cat.itacademy.rastro.Rastro_backend.post.service.FoundReportService;
 import cat.itacademy.rastro.Rastro_backend.post.service.InvalidFoundReportException;
 import cat.itacademy.rastro.Rastro_backend.post.service.FoundReportReadService;
 import cat.itacademy.rastro.Rastro_backend.post.service.ReportPagination;
+import cat.itacademy.rastro.Rastro_backend.post.service.FoundReportUpdateService;
+import cat.itacademy.rastro.Rastro_backend.post.service.FoundReportUpdateUncertainException;
 import cat.itacademy.rastro.Rastro_backend.shared.infrastructure.web.ApiErrorResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -28,6 +35,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.CacheControl;
+import org.springframework.http.CacheControl;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -38,6 +46,9 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.multipart.MultipartHttpServletRequest;
 import tools.jackson.core.JacksonException;
@@ -49,6 +60,7 @@ import java.util.Collection;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.LinkedHashMap;
 
 @RestController
 @RequestMapping("/api/v1/found-reports")
@@ -58,12 +70,120 @@ public class FoundReportController {
             "latitude", "longitude", "searchRadiusKm", "approxAge", "ageUnit", "isSafekeeping", "ownerContactAllowed");
     private final FoundReportService service;
     private final FoundReportReadService readService;
+    private final FoundReportUpdateService updateService;
     private final ObjectMapper objectMapper;
 
-    public FoundReportController(FoundReportService service, FoundReportReadService readService, ObjectMapper objectMapper) {
+    private static final Set<String> JSON_UPDATE_FIELDS = Set.of("title", "description", "animalType", "foundAt",
+            "latitude", "longitude", "searchRadiusKm", "approxAge", "ageUnit", "isSafekeeping", "ownerContactAllowed");
+    private static final Set<String> MULTIPART_UPDATE_FIELDS = Set.of("title", "description", "animalType", "foundAt",
+            "latitude", "longitude", "searchRadiusKm", "approxAge", "ageUnit", "isSafekeeping", "ownerContactAllowed", "photoAction");
+
+    public FoundReportController(FoundReportService service, FoundReportReadService readService,
+                                 FoundReportUpdateService updateService, ObjectMapper objectMapper) {
         this.service = service;
         this.readService = readService;
+        this.updateService = updateService;
         this.objectMapper = objectMapper;
+    }
+
+    @GetMapping("/{id}/edit")
+    @Operation(summary = "Get editable data for an owned active found report", security = @SecurityRequirement(name = "bearerAuth"))
+    @ApiResponses({@ApiResponse(responseCode = "200", description = "Owner-only edit data"),
+            @ApiResponse(responseCode = "401", description = "Authentication required"),
+            @ApiResponse(responseCode = "404", description = "Report not found or not editable by this user")})
+    public ResponseEntity<EditFoundReportResponse> getForEdit(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt) {
+        UUID ownerId = UUID.fromString(jwt.getSubject());
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(updateService.getForEdit(id, ownerId));
+    }
+
+    @PutMapping(value = "/{id}", consumes = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(summary = "Update an owned active found report", security = @SecurityRequirement(name = "bearerAuth"))
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Updated public found report"),
+            @ApiResponse(responseCode = "400", description = "Invalid report"),
+            @ApiResponse(responseCode = "401", description = "Authentication required"),
+            @ApiResponse(responseCode = "404", description = "Report not found or not owned by this user"),
+            @ApiResponse(responseCode = "413", description = "Image exceeds 5 MiB"),
+            @ApiResponse(responseCode = "415", description = "Unsupported media type"),
+            @ApiResponse(responseCode = "503", description = "Image storage unavailable or update outcome uncertain")})
+    @io.swagger.v3.oas.annotations.parameters.RequestBody(required = true, content = {
+            @Content(mediaType = MediaType.APPLICATION_JSON_VALUE, schema = @Schema(implementation = UpdateFoundReportJsonRequest.class)),
+            @Content(mediaType = MediaType.MULTIPART_FORM_DATA_VALUE,
+                    schema = @Schema(implementation = UpdateFoundReportMultipartRequest.class),
+                    encoding = @Encoding(name = "report", contentType = MediaType.APPLICATION_JSON_VALUE))})
+    public FoundReportResponse updateJson(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt,
+                                          @RequestBody String requestJson) {
+        UpdateFoundReportRequest request = parseUpdateRequest(requestJson, false);
+        updateService.update(id, UUID.fromString(jwt.getSubject()), request, null, null, null);
+        return readService.get(id, UUID.fromString(jwt.getSubject()));
+    }
+
+    @PutMapping(value = "/{id}", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @Operation(hidden = true)
+    public FoundReportResponse updateMultipart(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt,
+            @RequestPart("report") String reportJson,
+            @RequestPart(value = "photo", required = false) MultipartFile photo,
+            MultipartHttpServletRequest servletRequest) throws ServletException, IOException {
+        validateUpdatePartCounts(servletRequest);
+        UpdateFoundReportRequest request = parseUpdateRequest(reportJson, true);
+        String filename = null;
+        String contentType = null;
+        byte[] bytes = null;
+        if (photo != null) {
+            filename = photo.getOriginalFilename();
+            contentType = photo.getContentType();
+            try { bytes = photo.getBytes(); }
+            catch (IOException exception) { throw new IllegalArgumentException("Unable to read uploaded image", exception); }
+        }
+        UUID ownerId = UUID.fromString(jwt.getSubject());
+        updateService.update(id, ownerId, request, filename, contentType, bytes);
+        return readService.get(id, ownerId);
+    }
+
+    private UpdateFoundReportRequest parseUpdateRequest(String json, boolean multipart) {
+        try {
+            JsonNode node = objectMapper.readTree(json);
+            if (node == null || !node.isObject()) throw new IllegalArgumentException("Update request must be a JSON object");
+            Set<String> allowed = multipart ? MULTIPART_UPDATE_FIELDS : JSON_UPDATE_FIELDS;
+            for (String field : node.propertyNames()) {
+                if (!allowed.contains(field)) throw new IllegalArgumentException("Update request contains a protected or unsupported field");
+            }
+            Map<String, String> missing = new LinkedHashMap<>();
+            for (String field : allowed) if (!node.has(field)) missing.put(field, "must be provided in a complete update request");
+            if (!missing.isEmpty()) throw new InvalidFoundReportException(missing);
+            for (String field : Set.of("isSafekeeping", "ownerContactAllowed")) {
+                if (!node.get(field).isBoolean()) throw new InvalidFoundReportException(Map.of(field, "must be a boolean"));
+            }
+            UpdateFoundReportRequest parsed = objectMapper.treeToValue(node, UpdateFoundReportRequest.class);
+            if (multipart) return parsed;
+            return new UpdateFoundReportRequest(parsed.title(), parsed.description(), parsed.animalType(), parsed.foundAt(),
+                    parsed.latitude(), parsed.longitude(), parsed.searchRadiusKm(), parsed.approxAge(), parsed.ageUnit(),
+                    parsed.isSafekeeping(), parsed.ownerContactAllowed(), ReportPhotoAction.KEEP);
+        } catch (tools.jackson.core.JacksonException exception) {
+            throw new IllegalArgumentException("Update request is not valid JSON", exception);
+        }
+    }
+
+    private void validateUpdatePartCounts(MultipartHttpServletRequest request) throws ServletException, IOException {
+        Collection<jakarta.servlet.http.Part> parts = request.getParts();
+        int reports = 0;
+        int photos = 0;
+        if (parts.isEmpty()) {
+            Map<String, java.util.List<MultipartFile>> files = request.getMultiFileMap();
+            if (files.keySet().stream().anyMatch(name -> !Set.of("report", "photo").contains(name))
+                    || files.getOrDefault("report", java.util.List.of()).size() != 1
+                    || files.getOrDefault("photo", java.util.List.of()).size() > 1) {
+                throw new IllegalArgumentException("Multipart request must contain one report and at most one photo");
+            }
+            requireJson(files.get("report").getFirst().getContentType());
+            return;
+        }
+        for (jakarta.servlet.http.Part part : parts) {
+            if (!Set.of("report", "photo").contains(part.getName())) throw new IllegalArgumentException("Unexpected multipart part");
+            if ("report".equals(part.getName())) { reports++; requireJson(part.getContentType()); }
+            else photos++;
+        }
+        if (reports != 1 || photos > 1) throw new IllegalArgumentException("Multipart request must contain one report and at most one photo");
     }
 
     @GetMapping

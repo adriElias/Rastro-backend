@@ -3,6 +3,7 @@ package cat.itacademy.rastro.Rastro_backend.image.model.valueobject;
 import org.junit.jupiter.api.Test;
 
 import java.util.UUID;
+import cat.itacademy.rastro.Rastro_backend.post.entity.PostType;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -44,5 +45,19 @@ class ImagePublicIdTest {
     @Test
     void shouldHaveValueBasedEquality() {
         assertEquals(new ImagePublicId("assets/photo"), new ImagePublicId("assets/photo"));
+    }
+
+    @Test
+    void recognizesOnlyCanonicalManagedImageIdsWithinTheirReportTypeNamespace() {
+        UUID reportId = UUID.randomUUID();
+        UUID imageId = UUID.randomUUID();
+        String base = ImagePublicId.forFoundReport(reportId).value();
+        String nested = ImagePublicId.forFoundReportImage(reportId, imageId).value();
+
+        assertEquals(new ImagePublicId(base), ImagePublicId.managedReportImage(PostType.FOUND, reportId, base));
+        assertEquals(new ImagePublicId(nested), ImagePublicId.managedReportImage(PostType.FOUND, reportId, nested));
+        assertEquals(null, ImagePublicId.managedReportImage(PostType.LOST, reportId, base));
+        assertEquals(null, ImagePublicId.managedReportImage(PostType.FOUND, reportId, "external/photo"));
+        assertEquals(null, ImagePublicId.managedReportImage(PostType.FOUND, reportId, base + "/not-a-uuid"));
     }
 }

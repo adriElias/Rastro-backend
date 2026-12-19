@@ -8,6 +8,7 @@ import cat.itacademy.rastro.Rastro_backend.post.service.FoundReportCreationUncer
 import cat.itacademy.rastro.Rastro_backend.post.service.InvalidFoundReportException;
 import cat.itacademy.rastro.Rastro_backend.post.service.FoundReportNotFoundException;
 import cat.itacademy.rastro.Rastro_backend.post.service.ReportPaginationException;
+import cat.itacademy.rastro.Rastro_backend.post.service.FoundReportUpdateUncertainException;
 import cat.itacademy.rastro.Rastro_backend.shared.infrastructure.web.ApiErrorResponse;
 import cat.itacademy.rastro.Rastro_backend.shared.infrastructure.web.FieldErrorResponse;
 import org.springframework.http.HttpStatus;
@@ -61,6 +62,12 @@ public class FoundReportExceptionHandler {
 
     @ExceptionHandler(FoundReportCreationUncertainException.class)
     ResponseEntity<ApiErrorResponse> uncertain() { return error(HttpStatus.SERVICE_UNAVAILABLE, "REPORT_CREATION_UNCERTAIN", "The report creation outcome could not be confirmed"); }
+
+    @ExceptionHandler(FoundReportUpdateUncertainException.class)
+    ResponseEntity<ApiErrorResponse> updateUncertain() {
+        return error(HttpStatus.SERVICE_UNAVAILABLE, "REPORT_UPDATE_UNCERTAIN",
+                "The found report update outcome could not be confirmed. Do not repeat the request yet");
+    }
 
     private ResponseEntity<ApiErrorResponse> error(HttpStatus status, String code, String message) {
         return ResponseEntity.status(status).body(new ApiErrorResponse(code, message, List.of()));

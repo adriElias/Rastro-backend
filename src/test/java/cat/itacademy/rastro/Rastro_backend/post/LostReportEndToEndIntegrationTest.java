@@ -864,6 +864,145 @@ class LostReportEndToEndIntegrationTest {
     }
 
     @Test
+    void shouldEditOnlyOwnedActiveFoundReportsAndKeepExactCoordinatesPrivate() throws Exception {
+        insertUser(USER_ID);
+        String create = """
+                {"title":"Found dog","description":"Brown dog","animalType":"DOG",
+                 "foundAt":"2026-12-15T16:30:45Z","latitude":41.387401,"longitude":2.168601,
+                 "searchRadiusKm":5,"approxAge":4,"ageUnit":"YEARS","isSafekeeping":true,
+                 "ownerContactAllowed":false}
+                """;
+        mockMvc.perform(multipart("/api/v1/found-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))).file(reportPart(create)))
+                .andExpect(status().isCreated());
+        UUID id = reportId("FOUND");
+        mockMvc.perform(multipart("/api/v1/lost-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .file(reportPart(validRequestWithoutOptionals())))
+                .andExpect(status().isCreated());
+        UUID lostId = reportId("LOST");
+
+        mockMvc.perform(get("/api/v1/found-reports/{id}/edit", id))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/v1/found-reports/{id}/edit", id)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(MISSING_USER_ID))))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("REPORT_NOT_FOUND"));
+        mockMvc.perform(get("/api/v1/found-reports/{id}/edit", id)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+                .andExpect(jsonPath("$.latitude").value(41.387401))
+                .andExpect(jsonPath("$.longitude").value(2.168601))
+                .andExpect(jsonPath("$.foundAt").value("2026-12-15T16:30:45Z"))
+                .andExpect(jsonPath("$.isSafekeeping").value(true))
+                .andExpect(jsonPath("$.photoPublicId").doesNotExist())
+                .andExpect(jsonPath("$.ownerId").doesNotExist());
+        mockMvc.perform(get("/api/v1/found-reports/{id}/edit", lostId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("REPORT_NOT_FOUND"));
+
+        String update = """
+                {"title":"Updated found dog","description":"Now safely cared for","animalType":"DOG",
+                 "foundAt":"2026-12-15T16:30:45Z","latitude":41.390000,"longitude":2.170000,
+                 "searchRadiusKm":10,"approxAge":null,"ageUnit":null,"isSafekeeping":false,
+                 "ownerContactAllowed":true}
+                """;
+        mockMvc.perform(put("/api/v1/found-reports/{id}", id)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(update.replace("2026-12-15T16:30:45Z", "2099-12-15T16:30:45Z")))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.fieldErrors[0].field").value("foundAt"));
+        mockMvc.perform(put("/api/v1/found-reports/{id}", id)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .contentType(MediaType.APPLICATION_JSON).content(update))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.title").value("Updated found dog"))
+                .andExpect(jsonPath("$.isSafekeeping").value(false))
+                .andExpect(jsonPath("$.isOwner").value(true))
+                .andExpect(jsonPath("$.approximateLatitude").value(41.39))
+                .andExpect(jsonPath("$.latitude").doesNotExist())
+                .andExpect(jsonPath("$.createdAt").exists());
+
+        mockMvc.perform(get("/api/v1/found-reports/{id}/edit", id)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.isSafekeeping").value(false))
+                .andExpect(jsonPath("$.ownerContactAllowed").value(true))
+                .andExpect(jsonPath("$.approxAge").doesNotExist());
+        mockMvc.perform(put("/api/v1/found-reports/{id}", id)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(MISSING_USER_ID)))
+                        .contentType(MediaType.APPLICATION_JSON).content(update))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(put("/api/v1/found-reports/{id}", id)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .contentType(MediaType.APPLICATION_JSON).content(update.replace("\"title\":", "\"ownerId\":\"" + USER_ID + "\",\"title\":")))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement statement = connection.prepareStatement("""
+                     UPDATE post SET publication_status_id = (SELECT id FROM publication_status WHERE title = 'RESOLVED')
+                     WHERE id = ?
+                     """)) {
+            statement.setObject(1, id);
+            statement.executeUpdate();
+        }
+        mockMvc.perform(get("/api/v1/found-reports/{id}/edit", id)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void shouldReplaceAndRemoveFoundPhotographsWithoutOverwritingManagedAssets() throws Exception {
+        insertUser(USER_ID);
+        byte[] originalPng = pngBytes();
+        when(imageClient.upload(any(), any(), any())).thenAnswer(invocation -> {
+            ImagePublicId publicId = invocation.getArgument(0);
+            return new StoredImage(publicId, "https://res.cloudinary.com/demo/" + publicId.value() + ".png");
+        });
+        String create = """
+                {"title":"Found cat","description":"Black cat","animalType":"CAT",
+                 "foundAt":"2026-12-15T16:30:00Z","latitude":41.3,"longitude":2.1,
+                 "searchRadiusKm":5,"isSafekeeping":false,"ownerContactAllowed":false}
+                """;
+        mockMvc.perform(multipart("/api/v1/found-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .file(reportPart(create)).file(new MockMultipartFile("photo", "original.png", "image/png", originalPng)))
+                .andExpect(status().isCreated());
+        UUID id = reportId("FOUND");
+        String replacement = """
+                {"title":"Found cat","description":"Black cat","animalType":"CAT",
+                 "foundAt":"2026-12-15T16:30:00Z","latitude":41.3,"longitude":2.1,
+                 "searchRadiusKm":5,"approxAge":null,"ageUnit":null,"isSafekeeping":false,
+                 "ownerContactAllowed":false,"photoAction":"REPLACE"}
+                """;
+        mockMvc.perform(multipart("/api/v1/found-reports/{id}", id)
+                        .file(reportPart(replacement)).file(new MockMultipartFile("photo", "replacement.png", "image/png", pngBytes()))
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .with(request -> { request.setMethod("PUT"); return request; }))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.photoUrl").value(startsWith("https://res.cloudinary.com/")));
+        String updatedPhotoPublicId = photoPublicId(id);
+        assertTrue(updatedPhotoPublicId.startsWith("rastro/found-reports/" + id + "/"));
+        assertNotEquals("rastro/found-reports/" + id, updatedPhotoPublicId);
+
+        String remove = replacement.replace("\"photoAction\":\"REPLACE\"", "\"photoAction\":\"REMOVE\"");
+        mockMvc.perform(multipart("/api/v1/found-reports/{id}", id)
+                        .file(reportPart(remove)).header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .with(request -> { request.setMethod("PUT"); return request; }))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.photoUrl").doesNotExist());
+        assertNull(photoPublicId(id));
+    }
+
+    private String photoPublicId(UUID id) throws SQLException {
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement statement = connection.prepareStatement("SELECT photo_public_id FROM post WHERE id = ?")) {
+            statement.setObject(1, id);
+            try (ResultSet result = statement.executeQuery()) {
+                if (!result.next()) throw new AssertionError("Expected report photo metadata");
+                return result.getString(1);
+            }
+        }
+    }
+
+    @Test
     void shouldExcludeInactiveFoundReportsAndFoundReportsFromLostListing() throws Exception {
         insertUser(USER_ID);
         mockMvc.perform(multipart("/api/v1/found-reports")
@@ -915,6 +1054,10 @@ class LostReportEndToEndIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.paths['/api/v1/found-reports'].get").exists())
                 .andExpect(jsonPath("$.paths['/api/v1/found-reports/{id}'].get").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/found-reports/{id}/edit'].get").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/found-reports/{id}/edit'].get.security[0].bearerAuth").isArray())
+                .andExpect(jsonPath("$.paths['/api/v1/found-reports/{id}'].put").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/found-reports/{id}'].put.security[0].bearerAuth").isArray())
                 .andExpect(jsonPath("$.paths['/api/v1/found-reports/{id}/contact'].get").exists())
                 .andExpect(jsonPath("$.paths['/api/v1/found-reports/{id}/contact'].get.security[0].bearerAuth").isArray())
                 .andExpect(jsonPath("$.components.schemas.FoundReportResponse.properties.foundAt").exists())
