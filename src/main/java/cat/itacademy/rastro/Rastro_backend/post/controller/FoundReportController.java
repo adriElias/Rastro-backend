@@ -4,10 +4,15 @@ import cat.itacademy.rastro.Rastro_backend.image.exception.UnsupportedImageMedia
 import cat.itacademy.rastro.Rastro_backend.post.dto.CreateFoundReportMultipartRequest;
 import cat.itacademy.rastro.Rastro_backend.post.dto.CreateFoundReportRequest;
 import cat.itacademy.rastro.Rastro_backend.post.dto.CreateFoundReportResponse;
+import cat.itacademy.rastro.Rastro_backend.post.dto.FoundReportContactResponse;
+import cat.itacademy.rastro.Rastro_backend.post.dto.FoundReportPageResponse;
+import cat.itacademy.rastro.Rastro_backend.post.dto.FoundReportResponse;
 import cat.itacademy.rastro.Rastro_backend.post.service.CreateFoundReportCommand;
 import cat.itacademy.rastro.Rastro_backend.post.service.FoundReportResult;
 import cat.itacademy.rastro.Rastro_backend.post.service.FoundReportService;
 import cat.itacademy.rastro.Rastro_backend.post.service.InvalidFoundReportException;
+import cat.itacademy.rastro.Rastro_backend.post.service.FoundReportReadService;
+import cat.itacademy.rastro.Rastro_backend.post.service.ReportPagination;
 import cat.itacademy.rastro.Rastro_backend.shared.infrastructure.web.ApiErrorResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -22,6 +27,7 @@ import jakarta.servlet.ServletException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.CacheControl;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -29,6 +35,9 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.multipart.MultipartHttpServletRequest;
 import tools.jackson.core.JacksonException;
@@ -48,11 +57,44 @@ public class FoundReportController {
     private static final Set<String> ALLOWED_FIELDS = Set.of("title", "description", "animalType", "foundAt",
             "latitude", "longitude", "searchRadiusKm", "approxAge", "ageUnit", "isSafekeeping", "ownerContactAllowed");
     private final FoundReportService service;
+    private final FoundReportReadService readService;
     private final ObjectMapper objectMapper;
 
-    public FoundReportController(FoundReportService service, ObjectMapper objectMapper) {
+    public FoundReportController(FoundReportService service, FoundReportReadService readService, ObjectMapper objectMapper) {
         this.service = service;
+        this.readService = readService;
         this.objectMapper = objectMapper;
+    }
+
+    @GetMapping
+    @Operation(summary = "List active found reports")
+    @ApiResponses({@ApiResponse(responseCode = "200", description = "Paginated active found reports"),
+            @ApiResponse(responseCode = "400", description = "Invalid pagination parameters")})
+    public ResponseEntity<FoundReportPageResponse> list(
+            @RequestParam(defaultValue = "0") String page,
+            @RequestParam(defaultValue = "12") String size,
+            @AuthenticationPrincipal Jwt jwt) {
+        UUID viewerId = jwt == null ? null : UUID.fromString(jwt.getSubject());
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(readService.list(ReportPagination.page(page), ReportPagination.size(size), viewerId));
+    }
+
+    @GetMapping("/{id}")
+    @Operation(summary = "Get an active found report")
+    @ApiResponses({@ApiResponse(responseCode = "200", description = "Active found report"),
+            @ApiResponse(responseCode = "404", description = "Found report not found")})
+    public ResponseEntity<FoundReportResponse> get(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt) {
+        UUID viewerId = jwt == null ? null : UUID.fromString(jwt.getSubject());
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(readService.get(id, viewerId));
+    }
+
+    @GetMapping("/{id}/contact")
+    @Operation(summary = "Get consented reporter phone number", security = @SecurityRequirement(name = "bearerAuth"))
+    @ApiResponses({@ApiResponse(responseCode = "200", description = "Phone number, null unless explicitly consented"),
+            @ApiResponse(responseCode = "401", description = "Authentication required"),
+            @ApiResponse(responseCode = "404", description = "Found report not found")})
+    public ResponseEntity<FoundReportContactResponse> getContact(@PathVariable UUID id) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(readService.getContact(id));
     }
 
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)

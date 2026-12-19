@@ -16,6 +16,7 @@ import cat.itacademy.rastro.Rastro_backend.post.service.CreateLostReportCommand;
 import cat.itacademy.rastro.Rastro_backend.post.service.LostReportResult;
 import cat.itacademy.rastro.Rastro_backend.post.service.LostReportService;
 import cat.itacademy.rastro.Rastro_backend.post.service.LostReportReadService;
+import cat.itacademy.rastro.Rastro_backend.post.service.ReportPagination;
 import cat.itacademy.rastro.Rastro_backend.post.service.InvalidLostReportException;
 import cat.itacademy.rastro.Rastro_backend.post.service.LostReportUpdateService;
 import cat.itacademy.rastro.Rastro_backend.post.service.LostReportDeletionService;
@@ -246,8 +247,8 @@ public class LostReportController {
             @RequestParam(defaultValue = "12") String size,
             @AuthenticationPrincipal Jwt jwt
     ) {
-        int pageNumber = parsePage(page);
-        int pageSize = parseSize(size);
+        int pageNumber = ReportPagination.page(page);
+        int pageSize = ReportPagination.size(size);
         UUID viewerId = jwt == null ? null : UUID.fromString(jwt.getSubject());
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
                 .body(readService.list(pageNumber, pageSize, viewerId));
@@ -277,26 +278,6 @@ public class LostReportController {
     })
     public ResponseEntity<LostReportContactResponse> getContact(@PathVariable UUID id) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(readService.getContact(id));
-    }
-
-    private int parsePage(String value) {
-        try {
-            int page = Integer.parseInt(value);
-            if (page < 0) throw new NumberFormatException();
-            return page;
-        } catch (NumberFormatException exception) {
-            throw new InvalidLostReportException(Map.of("page", "must be a non-negative integer"));
-        }
-    }
-
-    private int parseSize(String value) {
-        try {
-            int size = Integer.parseInt(value);
-            if (size < 1 || size > LostReportReadService.MAX_PAGE_SIZE) throw new NumberFormatException();
-            return size;
-        } catch (NumberFormatException exception) {
-            throw new InvalidLostReportException(Map.of("size", "must be between 1 and 50"));
-        }
     }
 
     @PostMapping(consumes = "multipart/form-data")
