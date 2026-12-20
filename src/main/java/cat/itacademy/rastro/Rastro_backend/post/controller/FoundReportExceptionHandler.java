@@ -9,6 +9,8 @@ import cat.itacademy.rastro.Rastro_backend.post.service.InvalidFoundReportExcept
 import cat.itacademy.rastro.Rastro_backend.post.service.FoundReportNotFoundException;
 import cat.itacademy.rastro.Rastro_backend.post.service.ReportPaginationException;
 import cat.itacademy.rastro.Rastro_backend.post.service.FoundReportUpdateUncertainException;
+import cat.itacademy.rastro.Rastro_backend.post.service.FoundReportDeletionConflictException;
+import cat.itacademy.rastro.Rastro_backend.post.service.FoundReportDeletionUncertainException;
 import cat.itacademy.rastro.Rastro_backend.shared.infrastructure.web.ApiErrorResponse;
 import cat.itacademy.rastro.Rastro_backend.shared.infrastructure.web.FieldErrorResponse;
 import org.springframework.http.HttpStatus;
@@ -16,6 +18,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
 import java.util.List;
 
@@ -45,6 +48,11 @@ public class FoundReportExceptionHandler {
     @ExceptionHandler(IllegalArgumentException.class)
     ResponseEntity<ApiErrorResponse> malformed() { return error(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "The found report request is invalid"); }
 
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    ResponseEntity<ApiErrorResponse> invalidPathParameter() {
+        return error(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "The found report request is invalid");
+    }
+
     @ExceptionHandler(InvalidImageException.class)
     ResponseEntity<ApiErrorResponse> invalidImage() { return error(HttpStatus.BAD_REQUEST, "INVALID_IMAGE", "The uploaded image is invalid"); }
 
@@ -67,6 +75,18 @@ public class FoundReportExceptionHandler {
     ResponseEntity<ApiErrorResponse> updateUncertain() {
         return error(HttpStatus.SERVICE_UNAVAILABLE, "REPORT_UPDATE_UNCERTAIN",
                 "The found report update outcome could not be confirmed. Do not repeat the request yet");
+    }
+
+    @ExceptionHandler(FoundReportDeletionConflictException.class)
+    ResponseEntity<ApiErrorResponse> deletionConflict() {
+        return error(HttpStatus.CONFLICT, "REPORT_MODERATION_CONFLICT",
+                "The report cannot be deleted because it has moderation history");
+    }
+
+    @ExceptionHandler(FoundReportDeletionUncertainException.class)
+    ResponseEntity<ApiErrorResponse> deletionUncertain() {
+        return error(HttpStatus.SERVICE_UNAVAILABLE, "REPORT_DELETION_UNCERTAIN",
+                "The report deletion outcome could not be confirmed. Do not repeat the request yet");
     }
 
     private ResponseEntity<ApiErrorResponse> error(HttpStatus status, String code, String message) {

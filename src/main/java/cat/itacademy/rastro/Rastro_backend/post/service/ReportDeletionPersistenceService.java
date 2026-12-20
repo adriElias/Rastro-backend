@@ -12,17 +12,17 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.util.UUID;
 
 @Service
-public class LostReportDeletionPersistenceService {
+public class ReportDeletionPersistenceService {
     private final PostRepository postRepository;
     private final LocationRepository locationRepository;
 
-    public LostReportDeletionPersistenceService(PostRepository postRepository, LocationRepository locationRepository) {
+    public ReportDeletionPersistenceService(PostRepository postRepository, LocationRepository locationRepository) {
         this.postRepository = postRepository;
         this.locationRepository = locationRepository;
     }
 
     @Transactional
-    public void delete(UUID reportId, UUID ownerId, DeletePersistenceAttempt attempt) {
+    public void delete(UUID reportId, UUID ownerId, PostType type, DeletePersistenceAttempt attempt) {
         attempt.status(DeletePersistenceAttempt.Status.ACTIVE);
         if (!TransactionSynchronizationManager.isSynchronizationActive()) {
             throw new IllegalStateException("Transaction synchronization is not active");
@@ -36,11 +36,9 @@ public class LostReportDeletionPersistenceService {
             }
         });
 
-        PostEntity report = postRepository.lockOwnedActiveReportForUpdate(reportId, ownerId, PostType.LOST)
-                .orElseThrow(LostReportNotFoundException::new);
-        if (postRepository.existsModerationHistory(reportId)) {
-            throw new LostReportDeletionConflictException();
-        }
+        PostEntity report = postRepository.lockOwnedActiveReportForUpdate(reportId, ownerId, type)
+                .orElseThrow(ReportDeletionNotFoundException::new);
+        if (postRepository.existsModerationHistory(reportId)) throw new ReportDeletionConflictException();
         attempt.photoPublicId(report.getPhotoPublicId());
         UUID locationId = report.getLocationId();
         postRepository.delete(report);

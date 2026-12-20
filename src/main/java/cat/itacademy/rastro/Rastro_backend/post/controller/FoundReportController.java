@@ -20,6 +20,7 @@ import cat.itacademy.rastro.Rastro_backend.post.service.FoundReportReadService;
 import cat.itacademy.rastro.Rastro_backend.post.service.ReportPagination;
 import cat.itacademy.rastro.Rastro_backend.post.service.FoundReportUpdateService;
 import cat.itacademy.rastro.Rastro_backend.post.service.FoundReportUpdateUncertainException;
+import cat.itacademy.rastro.Rastro_backend.post.service.FoundReportDeletionService;
 import cat.itacademy.rastro.Rastro_backend.shared.infrastructure.web.ApiErrorResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -47,6 +48,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.multipart.MultipartFile;
@@ -71,6 +73,7 @@ public class FoundReportController {
     private final FoundReportService service;
     private final FoundReportReadService readService;
     private final FoundReportUpdateService updateService;
+    private final FoundReportDeletionService deletionService;
     private final ObjectMapper objectMapper;
 
     private static final Set<String> JSON_UPDATE_FIELDS = Set.of("title", "description", "animalType", "foundAt",
@@ -79,11 +82,28 @@ public class FoundReportController {
             "latitude", "longitude", "searchRadiusKm", "approxAge", "ageUnit", "isSafekeeping", "ownerContactAllowed", "photoAction");
 
     public FoundReportController(FoundReportService service, FoundReportReadService readService,
-                                 FoundReportUpdateService updateService, ObjectMapper objectMapper) {
+                                 FoundReportUpdateService updateService, FoundReportDeletionService deletionService,
+                                 ObjectMapper objectMapper) {
         this.service = service;
         this.readService = readService;
         this.updateService = updateService;
+        this.deletionService = deletionService;
         this.objectMapper = objectMapper;
+    }
+
+    @DeleteMapping("/{id}")
+    @Operation(summary = "Delete an owned active found report", security = @SecurityRequirement(name = "bearerAuth"))
+    @ApiResponses({
+            @ApiResponse(responseCode = "204", description = "Found report deleted"),
+            @ApiResponse(responseCode = "400", description = "Malformed report identifier"),
+            @ApiResponse(responseCode = "401", description = "Authentication required"),
+            @ApiResponse(responseCode = "404", description = "Report not found or not owned by this user"),
+            @ApiResponse(responseCode = "409", description = "Moderation history prevents deletion"),
+            @ApiResponse(responseCode = "503", description = "Deletion outcome could not be confirmed")
+    })
+    public ResponseEntity<Void> delete(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt) {
+        deletionService.delete(id, UUID.fromString(jwt.getSubject()));
+        return ResponseEntity.noContent().build();
     }
 
     @GetMapping("/{id}/edit")
