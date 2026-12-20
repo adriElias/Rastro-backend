@@ -26,7 +26,7 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
 
     @Query(value = """
             select new cat.itacademy.rastro.Rastro_backend.post.dto.PublicReportRow(
-                p.id, p.userId, p.title, p.description, animal.title, p.approxAge, p.ageUnit,
+                p.id, p.postType, p.userId, p.title, p.description, animal.title, p.approxAge, p.ageUnit,
                 p.lostAt, p.foundAt, p.searchRadius, p.photo, publication.title, p.createdDate,
                 location.latitude, location.longitude, p.safekeeping
             )
@@ -48,9 +48,37 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
             """)
     Page<PublicReportRow> findPublicReports(@Param("postType") PostType postType, Pageable pageable);
 
+    @Query(value = """
+            select new cat.itacademy.rastro.Rastro_backend.post.dto.PublicReportRow(
+                p.id, p.postType, p.userId, p.title, p.description, animal.title, p.approxAge, p.ageUnit,
+                p.lostAt, p.foundAt, p.searchRadius, p.photo, publication.title, p.createdDate,
+                location.latitude, location.longitude, p.safekeeping
+            )
+            from PostEntity p, AnimalTypeEntity animal, PublicationStatusEntity publication, LocationEntity location
+            where p.animalTypeId = animal.id
+              and p.publicationStatusId = publication.id
+              and p.locationId = location.id
+              and p.userId = :ownerId
+              and publication.title = 'ACTIVE'
+              and p.postType = coalesce(:postType, p.postType)
+            """,
+            countQuery = """
+            select count(p.id)
+            from PostEntity p, PublicationStatusEntity publication
+            where p.publicationStatusId = publication.id
+              and p.userId = :ownerId
+              and publication.title = 'ACTIVE'
+              and p.postType = coalesce(:postType, p.postType)
+            """)
+    Page<PublicReportRow> findOwnedActiveReports(
+            @Param("ownerId") UUID ownerId,
+            @Param("postType") PostType postType,
+            Pageable pageable
+    );
+
     @Query("""
             select new cat.itacademy.rastro.Rastro_backend.post.dto.PublicReportRow(
-                p.id, p.userId, p.title, p.description, animal.title, p.approxAge, p.ageUnit,
+                p.id, p.postType, p.userId, p.title, p.description, animal.title, p.approxAge, p.ageUnit,
                 p.lostAt, p.foundAt, p.searchRadius, p.photo, publication.title, p.createdDate,
                 location.latitude, location.longitude, p.safekeeping
             )
