@@ -23,6 +23,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -34,6 +35,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -148,6 +150,123 @@ class RegisterToLoginEndToEndIntegrationTest {
                                 """))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+    }
+
+    @Test
+    void shouldGetAuthenticatedUserProfileWithoutPrivateFields() throws Exception {
+        String token = registerAndLogin("profile@example.com", "+34600111222");
+
+        mockMvc.perform(get("/api/v1/users/me")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(token)))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+                .andExpect(jsonPath("$.name").value("Example"))
+                .andExpect(jsonPath("$.lastName").value("Person"))
+                .andExpect(jsonPath("$.email").value("profile@example.com"))
+                .andExpect(jsonPath("$.phoneNumber").value("+34600111222"))
+                .andExpect(jsonPath("$.id").doesNotExist())
+                .andExpect(jsonPath("$.passwordHash").doesNotExist())
+                .andExpect(jsonPath("$.role").doesNotExist())
+                .andExpect(jsonPath("$.accountStatus").doesNotExist());
+    }
+
+    @Test
+    void shouldUpdateOnlyEditableProfileFieldsAndPreserveProtectedUserFields() throws Exception {
+        String token = registerAndLogin("profile-update@example.com", "+34600111222");
+        StoredUser before = storedUser("profile-update@example.com");
+
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch("/api/v1/users/me")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(token))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"name":"Updated","lastName":"Member","phoneNumber":null}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+                .andExpect(jsonPath("$.name").value("Updated"))
+                .andExpect(jsonPath("$.lastName").value("Member"))
+                .andExpect(jsonPath("$.email").value("profile-update@example.com"))
+                .andExpect(jsonPath("$.phoneNumber").value(org.hamcrest.Matchers.nullValue()));
+
+        StoredUser after = storedUser("profile-update@example.com");
+        assertEquals(before.id(), after.id());
+        assertEquals(before.email(), after.email());
+        assertEquals(before.passwordHash(), after.passwordHash());
+        assertEquals(before.role(), after.role());
+        assertEquals(before.accountStatus(), after.accountStatus());
+    }
+
+    @Test
+    void shouldRejectInvalidAndUnsupportedProfileFieldsWithoutChangingUser() throws Exception {
+        String token = registerAndLogin("profile-invalid@example.com", null);
+        StoredUser before = storedUser("profile-invalid@example.com");
+
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch("/api/v1/users/me")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(token))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"name":"Al","lastName":"Member","phoneNumber":null}
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_REQUEST"))
+                .andExpect(jsonPath("$.fieldErrors[0].field").value("name"));
+
+        for (String unsupportedField : List.of(
+                "\"email\":\"other@example.com\"",
+                "\"id\":\"00000000-0000-0000-0000-000000000001\"",
+                "\"role\":\"ADMIN\"",
+                "\"accountStatus\":\"BLOCKED\""
+        )) {
+            mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch("/api/v1/users/me")
+                            .header(HttpHeaders.AUTHORIZATION, bearer(token))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{" + unsupportedField + ",\"name\":\"Updated\",\"lastName\":\"Member\"}"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+        }
+
+        StoredUser after = storedUser("profile-invalid@example.com");
+        assertEquals(before.name(), after.name());
+        assertEquals(before.lastName(), after.lastName());
+    }
+
+    @Test
+    void shouldRequireAuthenticationForProfileEndpoints() throws Exception {
+        mockMvc.perform(get("/api/v1/users/me")).andExpect(status().isUnauthorized());
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch("/api/v1/users/me")
+                .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"name":"Example","lastName":"Person"}
+                                """))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void shouldPreservePhoneWhenOptionalPatchFieldIsOmitted() throws Exception {
+        String token = registerAndLogin("profile-phone@example.com", "+34600111222");
+
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch("/api/v1/users/me")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(token))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"name":"Updated","lastName":"Member"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.phoneNumber").value("+34600111222"));
+    }
+
+    private String registerAndLogin(String email, String phoneNumber) throws Exception {
+        String registration = """
+                {"name":"Example","lastName":"Person","email":"%s","password":"%s","phoneNumber":%s}
+                """.formatted(email, VALID_PASSWORD,
+                phoneNumber == null ? "null" : "\"" + phoneNumber + "\"");
+        mockMvc.perform(post("/api/v1/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(registration))
+                .andExpect(status().isCreated());
+        return accessToken(performLogin(email, VALID_PASSWORD)
+                .andExpect(status().isOk())
+                .andReturn());
     }
 
     private org.springframework.test.web.servlet.ResultActions performLogin(

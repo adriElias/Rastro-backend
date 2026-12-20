@@ -3,8 +3,10 @@ package cat.itacademy.rastro.Rastro_backend.user.infrastructure.persistence;
 import cat.itacademy.rastro.Rastro_backend.user.application.EmailAlreadyRegisteredException;
 import cat.itacademy.rastro.Rastro_backend.user.application.UserCreationPort;
 import cat.itacademy.rastro.Rastro_backend.user.application.UserLookupPort;
+import cat.itacademy.rastro.Rastro_backend.user.application.UserProfilePort;
 import cat.itacademy.rastro.Rastro_backend.user.domain.model.Email;
 import cat.itacademy.rastro.Rastro_backend.user.domain.model.User;
+import cat.itacademy.rastro.Rastro_backend.user.domain.model.UserId;
 import org.hibernate.exception.ConstraintViolationException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Repository;
@@ -12,7 +14,7 @@ import org.springframework.stereotype.Repository;
 import java.util.Optional;
 
 @Repository
-public class UserPersistenceAdapter implements UserLookupPort, UserCreationPort {
+public class UserPersistenceAdapter implements UserLookupPort, UserCreationPort, UserProfilePort {
 
     private static final String UNIQUE_VIOLATION_SQL_STATE = "23505";
     private static final String EMAIL_UNIQUE_CONSTRAINT = "app_user_email_key";
@@ -28,6 +30,16 @@ public class UserPersistenceAdapter implements UserLookupPort, UserCreationPort 
     @Override
     public Optional<User> findByEmail(Email email) {
         return repository.findByEmail(email.value()).map(mapper::toDomain);
+    }
+
+    @Override
+    public Optional<User> findById(UserId userId) {
+        return repository.findById(userId.value()).map(mapper::toDomain);
+    }
+
+    @Override
+    public void update(User user) {
+        repository.saveAndFlush(mapper.toJpaEntity(user));
     }
 
     @Override
