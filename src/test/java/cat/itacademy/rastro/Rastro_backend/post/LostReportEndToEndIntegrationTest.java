@@ -654,7 +654,14 @@ class LostReportEndToEndIntegrationTest {
                 .andExpect(jsonPath("$.paths['/api/v1/lost-reports/{id}'].delete.security[0].bearerAuth").isArray())
                 .andExpect(jsonPath("$.paths['/api/v1/lost-reports/{id}'].delete.responses['204']").exists())
                 .andExpect(jsonPath("$.paths['/api/v1/lost-reports/{id}'].delete.responses['409']").exists())
-                .andExpect(jsonPath("$.paths['/api/v1/lost-reports/{id}'].delete.responses['503']").exists());
+                .andExpect(jsonPath("$.paths['/api/v1/lost-reports/{id}'].delete.responses['503']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/found-reports/{id}'].delete.security[0].bearerAuth").isArray())
+                .andExpect(jsonPath("$.paths['/api/v1/found-reports/{id}'].delete.responses['204']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/found-reports/{id}'].delete.responses['400']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/found-reports/{id}'].delete.responses['401']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/found-reports/{id}'].delete.responses['404']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/found-reports/{id}'].delete.responses['409']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/found-reports/{id}'].delete.responses['503']").exists());
     }
 
     @Test
@@ -675,6 +682,190 @@ class LostReportEndToEndIntegrationTest {
         assertEquals(0, countRows("location"));
         mockMvc.perform(get("/api/v1/lost-reports/{id}", reportId)).andExpect(status().isNotFound());
         mockMvc.perform(get("/api/v1/lost-reports")).andExpect(jsonPath("$.totalElements").value(0));
+    }
+
+    @Test
+    void shouldDeleteOwnedFoundReportSuccessfully() throws Exception {
+        insertUser(USER_ID);
+        String foundRequest = """
+                {"title":"Found dog","description":"Brown dog near the park","animalType":"DOG",
+                 "foundAt":"2026-12-15T16:30:00Z","latitude":41.387400,"longitude":2.168600,
+                 "searchRadiusKm":5.00,"isSafekeeping":true}
+                """;
+        mockMvc.perform(multipart("/api/v1/found-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .file(reportPart(foundRequest)))
+                .andExpect(status().isCreated());
+        UUID reportId = reportId("FOUND");
+
+        mockMvc.perform(delete("/api/v1/found-reports/{id}", reportId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))))
+                .andExpect(status().isNoContent())
+                .andExpect(content().string(""));
+
+        assertEquals(0, countRows("post"));
+        assertEquals(0, countRows("location"));
+        mockMvc.perform(get("/api/v1/found-reports/{id}", reportId)).andExpect(status().isNotFound());
+        mockMvc.perform(get("/api/v1/found-reports")).andExpect(jsonPath("$.totalElements").value(0));
+        verifyNoInteractions(imageClient);
+    }
+
+    @Test
+    void shouldProtectFoundDeletionAndIsolateLostReports() throws Exception {
+        insertUser(USER_ID);
+        mockMvc.perform(multipart("/api/v1/lost-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .file(reportPart(validRequestWithoutOptionals())))
+                .andExpect(status().isCreated());
+        UUID lostId = reportId("LOST");
+        mockMvc.perform(delete("/api/v1/found-reports/{id}", lostId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("REPORT_NOT_FOUND"));
+        String foundRequest = """
+                {"title":"Found dog","description":"Brown dog near the park","animalType":"DOG",
+                 "foundAt":"2026-12-15T16:30:00Z","latitude":41.387400,"longitude":2.168600,
+                 "searchRadiusKm":5.00,"isSafekeeping":true}
+                """;
+        mockMvc.perform(multipart("/api/v1/found-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))).file(reportPart(foundRequest)))
+                .andExpect(status().isCreated());
+        UUID foundId = reportId("FOUND");
+        mockMvc.perform(delete("/api/v1/lost-reports/{id}", foundId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("REPORT_NOT_FOUND"));
+        mockMvc.perform(delete("/api/v1/found-reports/{id}", foundId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(MISSING_USER_ID))))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("REPORT_NOT_FOUND"));
+        mockMvc.perform(delete("/api/v1/found-reports/{id}", foundId))
+                .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.code").value("AUTHENTICATION_FAILED"));
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement statement = connection.prepareStatement("""
+                     UPDATE post SET publication_status_id = (SELECT id FROM publication_status WHERE title = 'RESOLVED')
+                     WHERE id = ?
+                     """)) {
+            statement.setObject(1, foundId);
+            statement.executeUpdate();
+        }
+        mockMvc.perform(delete("/api/v1/found-reports/{id}", foundId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("REPORT_NOT_FOUND"));
+        mockMvc.perform(delete("/api/v1/lost-reports/{id}", lostId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(MISSING_USER_ID))))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(delete("/api/v1/found-reports/not-a-uuid")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+        mockMvc.perform(delete("/api/v1/found-reports/{id}", UUID.randomUUID()))
+                .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.code").value("AUTHENTICATION_FAILED"));
+        assertEquals(2, countRows("post"));
+        assertEquals(2, countRows("location"));
+    }
+
+    @Test
+    void shouldProtectFoundReportsWithModerationHistory() throws Exception {
+        insertUser(USER_ID);
+        String foundRequest = """
+                {"title":"Found dog","description":"Brown dog near the park","animalType":"DOG",
+                 "foundAt":"2026-12-15T16:30:00Z","latitude":41.387400,"longitude":2.168600,
+                 "searchRadiusKm":5.00,"isSafekeeping":true}
+                """;
+        mockMvc.perform(multipart("/api/v1/found-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))).file(reportPart(foundRequest)))
+                .andExpect(status().isCreated());
+        UUID id = reportId("FOUND");
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement statement = connection.prepareStatement("""
+                     INSERT INTO moderation (id, post_id, admin_id, action, reason_date)
+                     VALUES (?, ?, ?, 'REVIEWED', CURRENT_TIMESTAMP)
+                     """)) {
+            statement.setObject(1, UUID.randomUUID());
+            statement.setObject(2, id);
+            statement.setObject(3, USER_ID);
+            statement.executeUpdate();
+        }
+        mockMvc.perform(delete("/api/v1/found-reports/{id}", id)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("REPORT_MODERATION_CONFLICT"));
+        assertEquals(1, countRows("post"));
+        assertEquals(1, countRows("location"));
+    }
+
+    @Test
+    void shouldDeleteManagedFoundPhotoAfterCommitAndIgnoreExternalIdentifiers() throws Exception {
+        insertUser(USER_ID);
+        when(imageClient.upload(any(), any(), any())).thenAnswer(invocation -> {
+            ImagePublicId publicId = invocation.getArgument(0);
+            return new StoredImage(publicId, "https://res.cloudinary.com/demo/managed.png");
+        });
+        String foundRequest = """
+                {"title":"Found dog","description":"Brown dog near the park","animalType":"DOG",
+                 "foundAt":"2026-12-15T16:30:00Z","latitude":41.387400,"longitude":2.168600,
+                 "searchRadiusKm":5.00,"isSafekeeping":true}
+                """;
+        mockMvc.perform(multipart("/api/v1/found-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))).file(reportPart(foundRequest))
+                        .file(new MockMultipartFile("photo", "found.png", "image/png", pngBytes())))
+                .andExpect(status().isCreated());
+        UUID reportId = reportId("FOUND");
+        ImagePublicId managed = ImagePublicId.forFoundReport(reportId);
+        reset(imageClient);
+        doAnswer(invocation -> { assertEquals(0, countRows("post")); return null; }).when(imageClient).delete(managed);
+        mockMvc.perform(delete("/api/v1/found-reports/{id}", reportId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))))
+                .andExpect(status().isNoContent());
+        verify(imageClient).delete(managed);
+
+        mockMvc.perform(multipart("/api/v1/found-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))).file(reportPart(foundRequest)))
+                .andExpect(status().isCreated());
+        UUID externalId = reportId("FOUND");
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement statement = connection.prepareStatement("UPDATE post SET photo_public_id = ? WHERE id = ?")) {
+            statement.setString(1, "rastro/lost-reports/" + externalId);
+            statement.setObject(2, externalId);
+            statement.executeUpdate();
+        }
+        reset(imageClient);
+        mockMvc.perform(delete("/api/v1/found-reports/{id}", externalId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))))
+                .andExpect(status().isNoContent());
+        verify(imageClient, never()).delete(any());
+    }
+
+    @Test
+    void shouldRemoveFoundTagAssociationsButPreserveSharedTagAndUnrelatedReport() throws Exception {
+        insertUser(USER_ID);
+        String foundRequest = """
+                {"title":"Found dog","description":"Brown dog near the park","animalType":"DOG",
+                 "foundAt":"2026-12-15T16:30:00Z","latitude":41.387400,"longitude":2.168600,
+                 "searchRadiusKm":5.00,"isSafekeeping":true}
+                """;
+        for (int index = 0; index < 2; index++) {
+            mockMvc.perform(multipart("/api/v1/found-reports")
+                            .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))).file(reportPart(foundRequest)))
+                    .andExpect(status().isCreated());
+        }
+        List<UUID> ids = storedReportIds();
+        UUID tagId = UUID.randomUUID();
+        try (Connection connection = dataSource.getConnection(); Statement statement = connection.createStatement()) {
+            statement.executeUpdate("INSERT INTO tag (id, title) VALUES ('" + tagId + "', 'SHARED_TAG')");
+        }
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement statement = connection.prepareStatement("INSERT INTO post_tag (post_id, tag_id) VALUES (?, ?)")) {
+            for (UUID id : ids) {
+                statement.setObject(1, id);
+                statement.setObject(2, tagId);
+                statement.addBatch();
+            }
+            statement.executeBatch();
+        }
+        mockMvc.perform(delete("/api/v1/found-reports/{id}", ids.getFirst())
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))))
+                .andExpect(status().isNoContent());
+        assertEquals(1, countRows("post"));
+        assertEquals(1, countRows("location"));
+        assertEquals(1, countRows("post_tag"));
+        assertEquals(1, countRows("tag"));
     }
 
     @Test

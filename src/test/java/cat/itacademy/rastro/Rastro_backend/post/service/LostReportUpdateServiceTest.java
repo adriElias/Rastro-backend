@@ -51,14 +51,17 @@ class LostReportUpdateServiceTest {
     @Mock private LostReportService validator;
     @Mock private LostReportUpdatePersistenceService persistenceService;
     @Mock private ImageUploadService imageUploadService;
+    private ReportImageCleanupService imageCleanupService;
 
     private LostReportUpdateService service;
     private PostEntity storedReport;
 
     @BeforeEach
     void setUp() {
+        imageCleanupService = new ReportImageCleanupService(postRepository, imageUploadService);
         service = new LostReportUpdateService(
-                postRepository, locationRepository, animalTypeRepository, validator, persistenceService, imageUploadService
+                postRepository, locationRepository, animalTypeRepository, validator, persistenceService, imageUploadService,
+                imageCleanupService
         );
         storedReport = new PostEntity(
                 REPORT_ID, OWNER_ID, "Original title", "https://res.cloudinary.com/demo/old.png", OLD_PUBLIC_ID,

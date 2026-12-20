@@ -29,17 +29,19 @@ public class FoundReportUpdateService {
     private final FoundReportService validator;
     private final FoundReportUpdatePersistenceService persistenceService;
     private final ImageUploadService imageUploadService;
+    private final ReportImageCleanupService imageCleanupService;
 
     public FoundReportUpdateService(PostRepository postRepository, LocationRepository locationRepository,
                                     AnimalTypeRepository animalTypeRepository, FoundReportService validator,
                                     FoundReportUpdatePersistenceService persistenceService,
-                                    ImageUploadService imageUploadService) {
+                                    ImageUploadService imageUploadService, ReportImageCleanupService imageCleanupService) {
         this.postRepository = postRepository;
         this.locationRepository = locationRepository;
         this.animalTypeRepository = animalTypeRepository;
         this.validator = validator;
         this.persistenceService = persistenceService;
         this.imageUploadService = imageUploadService;
+        this.imageCleanupService = imageCleanupService;
     }
 
     @Transactional(readOnly = true)
@@ -88,7 +90,7 @@ public class FoundReportUpdateService {
             throw new FoundReportUpdateUncertainException(null);
         }
         ReportPhotoUpdateSupport.cleanupObsoletePhoto(id, PostType.FOUND, request.photoAction(), replacementPublicId,
-                attempt, postRepository, imageUploadService);
+                attempt, imageCleanupService);
     }
 
     private void validateRequest(UpdateFoundReportRequest request, PostEntity report, boolean hasPhoto) {

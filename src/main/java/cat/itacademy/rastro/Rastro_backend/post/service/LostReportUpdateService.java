@@ -30,6 +30,7 @@ public class LostReportUpdateService {
     private final LostReportService validator;
     private final LostReportUpdatePersistenceService persistenceService;
     private final ImageUploadService imageUploadService;
+    private final ReportImageCleanupService imageCleanupService;
 
     public LostReportUpdateService(
             PostRepository postRepository,
@@ -37,7 +38,8 @@ public class LostReportUpdateService {
             AnimalTypeRepository animalTypeRepository,
             LostReportService validator,
             LostReportUpdatePersistenceService persistenceService,
-            ImageUploadService imageUploadService
+            ImageUploadService imageUploadService,
+            ReportImageCleanupService imageCleanupService
     ) {
         this.postRepository = postRepository;
         this.locationRepository = locationRepository;
@@ -45,6 +47,7 @@ public class LostReportUpdateService {
         this.validator = validator;
         this.persistenceService = persistenceService;
         this.imageUploadService = imageUploadService;
+        this.imageCleanupService = imageCleanupService;
     }
 
     @Transactional(readOnly = true)
@@ -109,7 +112,7 @@ public class LostReportUpdateService {
         }
 
         ReportPhotoUpdateSupport.cleanupObsoletePhoto(id, PostType.LOST, request.photoAction(), replacementPublicId,
-                attempt, postRepository, imageUploadService);
+                attempt, imageCleanupService);
     }
 
     private void validateRequest(UpdateLostReportRequest request, PostEntity report, boolean hasPhoto) {

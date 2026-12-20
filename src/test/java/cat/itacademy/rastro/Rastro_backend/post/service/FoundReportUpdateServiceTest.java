@@ -48,11 +48,13 @@ class FoundReportUpdateServiceTest {
     @Mock private FoundReportService validator;
     @Mock private FoundReportUpdatePersistenceService persistence;
     @Mock private ImageUploadService images;
+    private ReportImageCleanupService imageCleanup;
     private FoundReportUpdateService service;
 
     @BeforeEach
     void setUp() {
-        service = new FoundReportUpdateService(posts, locations, animals, validator, persistence, images);
+        imageCleanup = new ReportImageCleanupService(posts, images);
+        service = new FoundReportUpdateService(posts, locations, animals, validator, persistence, images, imageCleanup);
     }
 
     @Test
