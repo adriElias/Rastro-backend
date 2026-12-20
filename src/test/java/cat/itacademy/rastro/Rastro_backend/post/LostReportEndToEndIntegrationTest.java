@@ -87,6 +87,7 @@ class LostReportEndToEndIntegrationTest {
 
     private static final UUID USER_ID = UUID.fromString("8b24cc18-f243-4dc6-a809-c755c28d61a4");
     private static final UUID MISSING_USER_ID = UUID.fromString("98d4cb4e-e4f0-4a18-83d1-d66822076379");
+    private static final UUID OTHER_USER_ID = UUID.fromString("b482c450-b4bb-4f0c-847a-c91e02d4ed59");
     private static final byte[] SIGNING_KEY = Base64.getDecoder().decode(
             "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
     );
@@ -219,6 +220,142 @@ class LostReportEndToEndIntegrationTest {
                 .andExpect(jsonPath("$.fieldErrors[0].field").value("isSafekeeping"));
         assertEquals(0, countRows("post"));
         verifyNoInteractions(imageClient);
+    }
+
+    @Test
+    void shouldListOnlyActiveOwnedReportsTogetherInStableNewestFirstOrder() throws Exception {
+        insertUser(USER_ID);
+        insertUser(OTHER_USER_ID);
+        Instant sameTime = Instant.parse("2026-12-10T12:00:00Z");
+        UUID olderLost = UUID.fromString("00000000-0000-0000-0000-000000000001");
+        UUID tiedFound = UUID.fromString("00000000-0000-0000-0000-000000000003");
+        UUID tiedLost = UUID.fromString("00000000-0000-0000-0000-000000000002");
+        insertMyReport(olderLost, USER_ID, "LOST", "ACTIVE", sameTime.minusSeconds(1));
+        insertMyReport(tiedLost, USER_ID, "LOST", "ACTIVE", sameTime);
+        insertMyReport(tiedFound, USER_ID, "FOUND", "ACTIVE", sameTime);
+        insertMyReport(UUID.randomUUID(), OTHER_USER_ID, "FOUND", "ACTIVE", sameTime.plusSeconds(5));
+        insertMyReport(UUID.randomUUID(), USER_ID, "FOUND", "CLOSED", sameTime.plusSeconds(10));
+
+        mockMvc.perform(get("/api/v1/reports/me")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+                .andExpect(jsonPath("$.content.length()").value(3))
+                .andExpect(jsonPath("$.content[0].id").value(tiedFound.toString()))
+                .andExpect(jsonPath("$.content[0].type").value("FOUND"))
+                .andExpect(jsonPath("$.content[1].id").value(tiedLost.toString()))
+                .andExpect(jsonPath("$.content[1].type").value("LOST"))
+                .andExpect(jsonPath("$.content[2].id").value(olderLost.toString()))
+                .andExpect(jsonPath("$.totalElements").value(3))
+                .andExpect(jsonPath("$.content[0].ownerId").doesNotExist())
+                .andExpect(jsonPath("$.content[0].latitude").doesNotExist())
+                .andExpect(jsonPath("$.content[0].longitude").doesNotExist())
+                .andExpect(jsonPath("$.content[0].phoneNumber").doesNotExist())
+                .andExpect(jsonPath("$.content[0].photoPublicId").doesNotExist());
+    }
+
+    @Test
+    void shouldFilterOwnedReportsBeforePaginationAndReturnScopedTotals() throws Exception {
+        insertUser(USER_ID);
+        insertUser(OTHER_USER_ID);
+        Instant time = Instant.parse("2026-12-10T12:00:00Z");
+        insertMyReport(UUID.fromString("10000000-0000-0000-0000-000000000001"), USER_ID, "LOST", "ACTIVE", time);
+        insertMyReport(UUID.fromString("10000000-0000-0000-0000-000000000002"), USER_ID, "FOUND", "ACTIVE", time.plusSeconds(1));
+        insertMyReport(UUID.fromString("10000000-0000-0000-0000-000000000003"), USER_ID, "LOST", "ACTIVE", time.plusSeconds(2));
+        insertMyReport(UUID.fromString("10000000-0000-0000-0000-000000000004"), OTHER_USER_ID, "LOST", "ACTIVE", time.plusSeconds(3));
+
+        mockMvc.perform(get("/api/v1/reports/me").param("page", "0").param("size", "2")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content.length()").value(2))
+                .andExpect(jsonPath("$.totalElements").value(3))
+                .andExpect(jsonPath("$.totalPages").value(2));
+        mockMvc.perform(get("/api/v1/reports/me").param("page", "1").param("size", "2")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content.length()").value(1))
+                .andExpect(jsonPath("$.totalElements").value(3));
+        mockMvc.perform(get("/api/v1/reports/me").param("type", "LOST").param("size", "1")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].type").value("LOST"))
+                .andExpect(jsonPath("$.totalElements").value(2))
+                .andExpect(jsonPath("$.totalPages").value(2));
+        mockMvc.perform(get("/api/v1/reports/me").param("type", "FOUND")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content.length()").value(1))
+                .andExpect(jsonPath("$.content[0].type").value("FOUND"))
+                .andExpect(jsonPath("$.totalElements").value(1));
+        mockMvc.perform(get("/api/v1/reports/me").param("userId", OTHER_USER_ID.toString())
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(3));
+    }
+
+    @Test
+    void shouldRejectMissingOrInvalidAuthenticationAndInvalidQueryParameters() throws Exception {
+        mockMvc.perform(get("/api/v1/reports/me")).andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/v1/reports/me").header(HttpHeaders.AUTHORIZATION, "Bearer invalid.token.value"))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/v1/reports/me").header(HttpHeaders.AUTHORIZATION, bearer(expiredTokenFor(USER_ID))))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/v1/reports/me").param("type", "OTHER")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+        mockMvc.perform(get("/api/v1/reports/me").param("page", "-1")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+        mockMvc.perform(get("/api/v1/reports/me").param("size", "51")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+    }
+
+    @Test
+    void shouldReturnEmptyPageForOwnerWithoutReportsAndBeyondLastPage() throws Exception {
+        insertUser(USER_ID);
+        mockMvc.perform(get("/api/v1/reports/me").param("page", "100")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content.length()").value(0))
+                .andExpect(jsonPath("$.totalElements").value(0))
+                .andExpect(jsonPath("$.totalPages").value(0));
+    }
+
+    private void insertMyReport(UUID id, UUID ownerId, String type, String status, Instant createdAt) throws Exception {
+        UUID locationId = UUID.randomUUID();
+        try (Connection connection = dataSource.getConnection()) {
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "INSERT INTO location (id, latitude, longitude) VALUES (?, 41.387400, 2.168600)")) {
+                statement.setObject(1, locationId);
+                statement.executeUpdate();
+            }
+            try (PreparedStatement statement = connection.prepareStatement("""
+                    INSERT INTO post (id, user_id, title, photo, description, animal_type_id, created_date,
+                        last_update, publication_status_id, is_safekeeping, approx_age, age_unit, post_type,
+                        location_id, search_radius, lost_at, found_at, owner_contact_allowed)
+                    SELECT ?, ?, ?, NULL, 'Report description', animal.id, ?, ?, publication.id, false,
+                        NULL, NULL, CAST(? AS post_type_enum), ?, 2.50,
+                        CASE WHEN ? = 'LOST' THEN ? ELSE NULL END,
+                        CASE WHEN ? = 'FOUND' THEN ? ELSE NULL END, false
+                    FROM animal_type animal, publication_status publication
+                    WHERE animal.title = 'DOG' AND publication.title = ?
+                    """)) {
+                statement.setObject(1, id);
+                statement.setObject(2, ownerId);
+                statement.setString(3, type + " report " + id);
+                statement.setObject(4, OffsetDateTime.ofInstant(createdAt, java.time.ZoneOffset.UTC));
+                statement.setObject(5, OffsetDateTime.ofInstant(createdAt, java.time.ZoneOffset.UTC));
+                statement.setString(6, type);
+                statement.setObject(7, locationId);
+                statement.setString(8, type);
+                statement.setObject(9, OffsetDateTime.ofInstant(createdAt, java.time.ZoneOffset.UTC));
+                statement.setString(10, type);
+                statement.setObject(11, OffsetDateTime.ofInstant(createdAt, java.time.ZoneOffset.UTC));
+                statement.setString(12, status);
+                assertEquals(1, statement.executeUpdate());
+            }
+        }
     }
 
     @Test
@@ -1960,6 +2097,20 @@ class LostReportEndToEndIntegrationTest {
                 Instant.now(),
                 UserRole.USER,
                 AccountStatus.ACTIVE
+        ));
+    }
+
+    private String expiredTokenFor(UUID userId) {
+        JwtTokenIssuer issuer = new JwtTokenIssuer(
+                SIGNING_KEY,
+                "rastro-backend",
+                Duration.ofMinutes(15),
+                Clock.fixed(Instant.parse("2020-01-01T00:00:00Z"), java.time.ZoneOffset.UTC)
+        );
+        return issuer.issueAccessToken(new User(
+                new UserId(userId), "Adriana", "Elias", new Email(userId + "@example.com"),
+                new PasswordHash("stored-password-hash"), null, Instant.parse("2019-01-01T00:00:00Z"),
+                UserRole.USER, AccountStatus.ACTIVE
         ));
     }
 

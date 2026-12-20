@@ -64,7 +64,7 @@ class FoundReportReadServiceTest {
     }
 
     private PublicReportRow row(UUID id, UUID ownerId) {
-        return new PublicReportRow(id, ownerId, "Found dog", "Description", "DOG", 2,
+        return new PublicReportRow(id, PostType.FOUND, ownerId, "Found dog", "Description", "DOG", 2,
                 cat.itacademy.rastro.Rastro_backend.post.entity.AgeUnit.YEARS, null,
                 Instant.parse("2026-12-15T16:30:00Z"), new BigDecimal("5.00"), null,
                 "ACTIVE", Instant.parse("2026-12-15T17:00:00Z"), new BigDecimal("41.387400"),

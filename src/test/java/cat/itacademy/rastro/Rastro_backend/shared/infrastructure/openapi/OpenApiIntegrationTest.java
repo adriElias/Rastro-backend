@@ -48,7 +48,9 @@ class OpenApiIntegrationTest {
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
                 .andExpect(jsonPath("$.paths['/api/v1/auth/login'].post").exists())
                 .andExpect(jsonPath("$.paths['/api/v1/auth/register'].post").exists())
-                .andExpect(jsonPath("$.paths['/api/v1/found-reports'].post").exists());
+                .andExpect(jsonPath("$.paths['/api/v1/found-reports'].post").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/reports/me'].get").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/reports/me'].get.security[0].bearerAuth").isArray());
     }
 
     @Test
