@@ -236,6 +236,14 @@ class LostReportServiceTest {
     }
 
     @Test
+    void shouldRejectAgeAboveMonthsLimitWithUnitSpecificFieldError() {
+        InvalidLostReportException exception = assertValidationError(validCommand(481, AgeUnit.MONTHS), "approxAge");
+
+        assertEquals("Age must be a whole number between 1 and 480 months.",
+                exception.fieldErrors().get("approxAge"));
+    }
+
+    @Test
     void shouldRejectApproximateAgeWithoutUnit() {
         InvalidLostReportException exception = assertValidationError(
                 validCommand(3, null), "ageUnit"
