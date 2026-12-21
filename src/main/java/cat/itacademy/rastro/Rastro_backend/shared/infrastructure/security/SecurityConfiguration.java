@@ -33,6 +33,7 @@ public class SecurityConfiguration {
                 .authorizeHttpRequests(authorize -> authorize
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/login").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/register").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/v1/community-map/reports").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/lost-reports", "/api/v1/lost-reports/*").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/found-reports", "/api/v1/found-reports/*").permitAll()
                         .requestMatchers(

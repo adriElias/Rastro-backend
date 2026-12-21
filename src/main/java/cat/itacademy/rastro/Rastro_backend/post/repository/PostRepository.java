@@ -12,10 +12,43 @@ import org.springframework.data.jpa.repository.Lock;
 import jakarta.persistence.LockModeType;
 import org.springframework.data.repository.query.Param;
 
-import java.util.UUID;
+import java.math.BigDecimal;
+import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
 
 public interface PostRepository extends JpaRepository<PostEntity, UUID> {
+
+    @Query(value = """
+            select p.id as id,
+                   p.post_type::text as type,
+                   p.title as title,
+                   animal.title as animalType,
+                   p.approx_age as approxAge,
+                   p.age_unit::text as ageUnit,
+                   case when p.post_type = 'LOST' then p.lost_at else p.found_at end as reportDate,
+                   p.photo as photoUrl,
+                   round(location.latitude, 2) as approximateLatitude,
+                   round(location.longitude, 2) as approximateLongitude
+            from post p
+            join animal_type animal on animal.id = p.animal_type_id
+            join publication_status publication on publication.id = p.publication_status_id
+            join location on location.id = p.location_id
+            where publication.title = 'ACTIVE'
+              and (:type is null or p.post_type = cast(:type as post_type_enum))
+              and round(location.latitude, 2) between :south and :north
+              and round(location.longitude, 2) between :west and :east
+            order by p.created_date desc, p.id desc
+            limit :limit
+            """, nativeQuery = true)
+    List<CommunityMapReportProjection> findCommunityMapReports(
+            @Param("type") String type,
+            @Param("west") BigDecimal west,
+            @Param("south") BigDecimal south,
+            @Param("east") BigDecimal east,
+            @Param("north") BigDecimal north,
+            @Param("limit") int limit
+    );
 
     boolean existsByIdAndPhotoPublicId(UUID id, String photoPublicId);
 
