@@ -1,6 +1,9 @@
 package cat.itacademy.rastro.Rastro_backend.admin.infrastructure.controller;
 
 import cat.itacademy.rastro.Rastro_backend.shared.infrastructure.security.JwtTokenIssuer;
+import cat.itacademy.rastro.Rastro_backend.admin.application.AdminAccountStatusService;
+import cat.itacademy.rastro.Rastro_backend.admin.application.AdminUserConflictException;
+import cat.itacademy.rastro.Rastro_backend.admin.application.AdminAccountStatusResult;
 import cat.itacademy.rastro.Rastro_backend.user.domain.model.AccountStatus;
 import cat.itacademy.rastro.Rastro_backend.user.domain.model.Email;
 import cat.itacademy.rastro.Rastro_backend.user.domain.model.PasswordHash;
@@ -28,12 +31,18 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ExecutionException;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @Testcontainers
 @SpringBootTest(properties = {
@@ -60,6 +69,9 @@ class AdminUserControllerIntegrationTest {
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private AdminAccountStatusService accountStatusService;
 
     private final List<UUID> insertedIds = new ArrayList<>();
 
@@ -119,6 +131,92 @@ class AdminUserControllerIntegrationTest {
                 .andExpect(jsonPath("$.accountStatus").value("ACTIVE"));
     }
 
+    @Test
+    void shouldBlockAndReactivateAccountForThePreviouslyIssuedJwt() throws Exception {
+        UUID adminId = insertUser("Admin", "Person", "admin@example.com", "ADMIN", "ACTIVE");
+        UUID userId = insertUser("Marta", "Garcia", "marta@example.com", "USER", "ACTIVE");
+        String oldUserBearer = userBearer(userId);
+
+        mockMvc.perform(get("/api/v1/users/me").header(HttpHeaders.AUTHORIZATION, oldUserBearer))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/api/v1/admin/users/" + userId + "/block")
+                        .header(HttpHeaders.AUTHORIZATION, adminBearer(adminId)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.accountStatus").value("BLOCKED"))
+                .andExpect(jsonPath("$.changed").value(true));
+        mockMvc.perform(get("/api/v1/users/me").header(HttpHeaders.AUTHORIZATION, oldUserBearer))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("AUTHENTICATION_FAILED"));
+
+        mockMvc.perform(post("/api/v1/admin/users/" + userId + "/reactivate")
+                        .header(HttpHeaders.AUTHORIZATION, adminBearer(adminId)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.accountStatus").value("ACTIVE"));
+        mockMvc.perform(get("/api/v1/users/me").header(HttpHeaders.AUTHORIZATION, oldUserBearer))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void shouldRejectSelfBlockAndBlockingLastActiveAdministrator() throws Exception {
+        UUID adminId = insertUser("Admin", "Person", "admin@example.com", "ADMIN", "ACTIVE");
+
+        mockMvc.perform(post("/api/v1/admin/users/" + adminId + "/block")
+                        .header(HttpHeaders.AUTHORIZATION, adminBearer(adminId)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("SELF_BLOCKING"));
+
+        AdminUserConflictException conflict = assertThrows(AdminUserConflictException.class,
+                () -> accountStatusService.block(UUID.randomUUID(), adminId));
+        assertEquals("LAST_ACTIVE_ADMIN", conflict.code());
+    }
+
+    @Test
+    void repeatedAccountOperationShouldBeIdempotent() throws Exception {
+        UUID adminId = insertUser("Admin", "Person", "admin@example.com", "ADMIN", "ACTIVE");
+        UUID userId = insertUser("Marta", "Garcia", "marta@example.com", "USER", "ACTIVE");
+        String administrator = adminBearer(adminId);
+
+        mockMvc.perform(post("/api/v1/admin/users/" + userId + "/block")
+                        .header(HttpHeaders.AUTHORIZATION, administrator))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.changed").value(true));
+        mockMvc.perform(post("/api/v1/admin/users/" + userId + "/block")
+                        .header(HttpHeaders.AUTHORIZATION, administrator))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.changed").value(false));
+    }
+
+    @Test
+    void concurrentAdministratorBlocksMustLeaveOneActiveAdministrator() throws Exception {
+        UUID firstAdminId = insertUser("Admin", "First", "admin-first@example.com", "ADMIN", "ACTIVE");
+        UUID secondAdminId = insertUser("Admin", "Second", "admin-second@example.com", "ADMIN", "ACTIVE");
+        var executor = Executors.newFixedThreadPool(2);
+        try {
+            List<Callable<Object>> transitions = List.of(
+                    () -> accountStatusService.block(UUID.randomUUID(), firstAdminId),
+                    () -> accountStatusService.block(UUID.randomUUID(), secondAdminId)
+            );
+            var results = executor.invokeAll(transitions);
+            int successfulTransitions = 0;
+            int conflicts = 0;
+            for (var result : results) {
+                try {
+                    if (((AdminAccountStatusResult) result.get()).changed()) successfulTransitions++;
+                } catch (ExecutionException exception) {
+                    if (exception.getCause() instanceof AdminUserConflictException conflict
+                            && "LAST_ACTIVE_ADMIN".equals(conflict.code())) conflicts++;
+                    else throw exception;
+                }
+            }
+            assertEquals(1, successfulTransitions);
+            assertEquals(1, conflicts);
+            Integer activeAdministrators = jdbcTemplate.queryForObject(
+                    "select count(*) from app_user where role = 'ADMIN'::user_role_enum "
+                            + "and account_status = 'ACTIVE'::account_status_enum", Integer.class);
+            assertEquals(1, activeAdministrators);
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
     private UUID insertUser(String name, String lastName, String email, String role, String accountStatus) {
         UUID id = UUID.randomUUID();
         jdbcTemplate.update("""
@@ -135,6 +233,14 @@ class AdminUserControllerIntegrationTest {
                 new PasswordHash("stored-test-hash"), null, Instant.now(), UserRole.ADMIN, AccountStatus.ACTIVE);
         String token = new JwtTokenIssuer(SIGNING_KEY, "rastro-backend", Duration.ofMinutes(15), Clock.systemUTC())
                 .issueAccessToken(administrator);
+        return "Bearer " + token;
+    }
+
+    private String userBearer(UUID userId) {
+        User user = new User(new UserId(userId), "Marta", "Garcia", new Email("marta@example.com"),
+                new PasswordHash("stored-test-hash"), null, Instant.now(), UserRole.USER, AccountStatus.ACTIVE);
+        String token = new JwtTokenIssuer(SIGNING_KEY, "rastro-backend", Duration.ofMinutes(15), Clock.systemUTC())
+                .issueAccessToken(user);
         return "Bearer " + token;
     }
 }

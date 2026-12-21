@@ -5,6 +5,8 @@ import cat.itacademy.rastro.Rastro_backend.admin.application.AdminUserPageRespon
 import cat.itacademy.rastro.Rastro_backend.admin.application.AdminUserDetails;
 import cat.itacademy.rastro.Rastro_backend.admin.application.AdminUserDetailsService;
 import cat.itacademy.rastro.Rastro_backend.admin.application.AdminProfileUpdate;
+import cat.itacademy.rastro.Rastro_backend.admin.application.AdminAccountStatusService;
+import cat.itacademy.rastro.Rastro_backend.admin.application.AdminAccountStatusResult;
 import cat.itacademy.rastro.Rastro_backend.user.domain.model.AccountStatus;
 import cat.itacademy.rastro.Rastro_backend.user.domain.model.UserRole;
 import io.swagger.v3.oas.annotations.Operation;
@@ -18,6 +20,9 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.Map;
@@ -33,10 +38,13 @@ public class AdminUserController {
 
     private final AdminUserListingService listingService;
     private final AdminUserDetailsService detailsService;
+    private final AdminAccountStatusService accountStatusService;
 
-    public AdminUserController(AdminUserListingService listingService, AdminUserDetailsService detailsService) {
+    public AdminUserController(AdminUserListingService listingService, AdminUserDetailsService detailsService,
+                               AdminAccountStatusService accountStatusService) {
         this.listingService = listingService;
         this.detailsService = detailsService;
+        this.accountStatusService = accountStatusService;
     }
 
     @GetMapping
@@ -63,6 +71,26 @@ public class AdminUserController {
     @Operation(summary = "Update permitted user profile fields")
     public ResponseEntity<AdminUserDetails> updateUser(@PathVariable UUID id, @RequestBody JsonNode request) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(detailsService.update(id, parseUpdate(request)));
+    }
+
+    @PostMapping("/{id}/block")
+    @Operation(summary = "Block a user account")
+    public ResponseEntity<AdminAccountStatusResult> blockUser(
+            @PathVariable UUID id, @AuthenticationPrincipal Jwt jwt
+    ) {
+        UUID administratorId = UUID.fromString(jwt.getSubject());
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(accountStatusService.block(administratorId, id));
+    }
+
+    @PostMapping("/{id}/reactivate")
+    @Operation(summary = "Reactivate a user account")
+    public ResponseEntity<AdminAccountStatusResult> reactivateUser(
+            @PathVariable UUID id, @AuthenticationPrincipal Jwt jwt
+    ) {
+        UUID administratorId = UUID.fromString(jwt.getSubject());
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(accountStatusService.reactivate(administratorId, id));
     }
 
     private AdminProfileUpdate parseUpdate(JsonNode request) {
