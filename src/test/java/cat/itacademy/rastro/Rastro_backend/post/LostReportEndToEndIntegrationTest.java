@@ -689,6 +689,87 @@ class LostReportEndToEndIntegrationTest {
     }
 
     @Test
+    void shouldEnforceUnitSpecificAgeRangesForAllReportWriteOperations() throws Exception {
+        insertUser(USER_ID);
+
+        mockMvc.perform(multipart("/api/v1/lost-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .file(reportPart(validRequestWithAge("41", "YEARS"))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.fieldErrors[0].field").value("approxAge"))
+                .andExpect(jsonPath("$.fieldErrors[0].message")
+                        .value("Age must be a whole number between 1 and 40 years."));
+
+        mockMvc.perform(multipart("/api/v1/lost-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .file(reportPart(validRequestWithoutOptionals())))
+                .andExpect(status().isCreated());
+        UUID lostId = reportId("LOST");
+        mockMvc.perform(put("/api/v1/lost-reports/{id}", lostId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(validUpdateRequest("Lost dog", "Description", "DOG", "2026-11-20T17:30:00Z",
+                                "41.387400", "2.168600", "5.00", "41", "YEARS", false)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.fieldErrors[0].field").value("approxAge"))
+                .andExpect(jsonPath("$.fieldErrors[0].message")
+                        .value("Age must be a whole number between 1 and 40 years."));
+
+        String foundRequest = """
+                {"title":"Found dog","description":"Description","animalType":"DOG",
+                 "foundAt":"2026-12-15T16:30:00Z","latitude":41.3,"longitude":2.1,
+                 "searchRadiusKm":5,"approxAge":481,"ageUnit":"MONTHS",
+                 "isSafekeeping":false,"ownerContactAllowed":false}
+                """;
+        mockMvc.perform(multipart("/api/v1/found-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))).file(reportPart(foundRequest)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.fieldErrors[0].field").value("approxAge"))
+                .andExpect(jsonPath("$.fieldErrors[0].message")
+                        .value("Age must be a whole number between 1 and 480 months."));
+
+        String validFound = """
+                {"title":"Found dog","description":"Description","animalType":"DOG",
+                 "foundAt":"2026-12-15T16:30:00Z","latitude":41.3,"longitude":2.1,
+                 "searchRadiusKm":5,"isSafekeeping":false,"ownerContactAllowed":false}
+                """;
+        mockMvc.perform(multipart("/api/v1/found-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))).file(reportPart(validFound)))
+                .andExpect(status().isCreated());
+        UUID foundId = reportId("FOUND");
+        String invalidFoundUpdate = """
+                {"title":"Found dog","description":"Description","animalType":"DOG",
+                 "foundAt":"2026-12-15T16:30:00Z","latitude":41.3,"longitude":2.1,
+                 "searchRadiusKm":5,"approxAge":481,"ageUnit":"MONTHS",
+                 "isSafekeeping":false,"ownerContactAllowed":false}
+                """;
+        mockMvc.perform(put("/api/v1/found-reports/{id}", foundId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .contentType(MediaType.APPLICATION_JSON).content(invalidFoundUpdate))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.fieldErrors[0].field").value("approxAge"))
+                .andExpect(jsonPath("$.fieldErrors[0].message")
+                        .value("Age must be a whole number between 1 and 480 months."));
+    }
+
+    @Test
+    void shouldRejectDecimalAndExtremelyLargeJsonAgesWithoutPersisting() throws Exception {
+        insertUser(USER_ID);
+
+        mockMvc.perform(multipart("/api/v1/lost-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .file(reportPart(validRequestWithAge("2.5", "YEARS"))))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(multipart("/api/v1/lost-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .file(reportPart(validRequestWithAge("999999999999999999999999999999", "YEARS"))))
+                .andExpect(status().isBadRequest());
+
+        assertEquals(0, countRows("post"));
+        assertEquals(0, countRows("location"));
+    }
+
+    @Test
     void shouldRollbackLocationWhenPostPersistenceFails() throws Exception {
         ServletException exception = assertThrows(ServletException.class, () ->
                 mockMvc.perform(multipart("/api/v1/lost-reports")
@@ -1525,6 +1606,71 @@ class LostReportEndToEndIntegrationTest {
                 .andExpect(jsonPath("$.ownerContactAllowed").value(true))
                 .andExpect(jsonPath("$.photoPublicId").doesNotExist())
                 .andExpect(jsonPath("$.userId").doesNotExist());
+    }
+
+    @Test
+    void shouldKeepHistoricalOutOfRangeAgeReadableAndLoadableForEditing() throws Exception {
+        insertUser(USER_ID);
+        mockMvc.perform(multipart("/api/v1/lost-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .file(reportPart(validRequestWithAge("4", "YEARS"))))
+                .andExpect(status().isCreated());
+        UUID reportId = reportId("LOST");
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement statement = connection.prepareStatement(
+                     "UPDATE post SET approx_age = 41 WHERE id = ?")) {
+            statement.setObject(1, reportId);
+            statement.executeUpdate();
+        }
+
+        mockMvc.perform(get("/api/v1/lost-reports/{id}", reportId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.approxAge").value(41));
+        mockMvc.perform(get("/api/v1/lost-reports/{id}/edit", reportId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.approxAge").value(41))
+                .andExpect(jsonPath("$.ageUnit").value("YEARS"));
+    }
+
+    @Test
+    void shouldKeepHistoricalFoundAgeReadableAndEditableButRejectSavingItUnchanged() throws Exception {
+        insertUser(USER_ID);
+        String create = """
+                {"title":"Found dog","description":"Description","animalType":"DOG",
+                 "foundAt":"2026-12-15T16:30:00Z","latitude":41.3,"longitude":2.1,
+                 "searchRadiusKm":5,"approxAge":2,"ageUnit":"MONTHS",
+                 "isSafekeeping":false,"ownerContactAllowed":false}
+                """;
+        mockMvc.perform(multipart("/api/v1/found-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))).file(reportPart(create)))
+                .andExpect(status().isCreated());
+        UUID reportId = reportId("FOUND");
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement statement = connection.prepareStatement(
+                     "UPDATE post SET approx_age = 481 WHERE id = ?")) {
+            statement.setObject(1, reportId);
+            statement.executeUpdate();
+        }
+
+        mockMvc.perform(get("/api/v1/found-reports/{id}", reportId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.approxAge").value(481));
+        mockMvc.perform(get("/api/v1/found-reports/{id}/edit", reportId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.approxAge").value(481))
+                .andExpect(jsonPath("$.ageUnit").value("MONTHS"));
+
+        String unchangedInvalidAge = create.replace("\"title\":\"Found dog\"", "\"title\":\"Updated found dog\"")
+                .replace("\"approxAge\":2", "\"approxAge\":481");
+        mockMvc.perform(put("/api/v1/found-reports/{id}", reportId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(USER_ID)))
+                        .contentType(MediaType.APPLICATION_JSON).content(unchangedInvalidAge))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.fieldErrors[0].field").value("approxAge"))
+                .andExpect(jsonPath("$.fieldErrors[0].message")
+                        .value("Age must be a whole number between 1 and 480 months."));
     }
 
     @Test

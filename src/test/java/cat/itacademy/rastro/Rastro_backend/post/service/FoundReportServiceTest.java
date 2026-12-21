@@ -102,6 +102,19 @@ class FoundReportServiceTest {
     }
 
     @Test
+    void rejectsAgeAboveYearsLimitWithUnitSpecificFieldError() {
+        CreateFoundReportCommand command = new CreateFoundReportCommand("Found dog", "Description", "DOG",
+                NOW.minusSeconds(1), new BigDecimal("41.3"), new BigDecimal("2.1"), BigDecimal.ONE,
+                41, AgeUnit.YEARS, true);
+
+        InvalidFoundReportException exception = assertThrows(InvalidFoundReportException.class,
+                () -> service.validate(command, NOW));
+
+        assertEquals("Age must be a whole number between 1 and 40 years.",
+                exception.fieldErrors().get("approxAge"));
+    }
+
+    @Test
     void acceptsSafekeepingAndContactConsentTrue() {
         when(animalTypes.findByTitle("DOG")).thenReturn(Optional.of(new AnimalTypeEntity(UUID.randomUUID(), "DOG")));
         when(statuses.findByTitle("ACTIVE")).thenReturn(Optional.of(new PublicationStatusEntity(UUID.randomUUID(), "ACTIVE")));
