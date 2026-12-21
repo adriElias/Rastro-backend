@@ -69,8 +69,12 @@ public class AdminUserController {
 
     @PatchMapping(value = "/{id}", consumes = "application/json")
     @Operation(summary = "Update permitted user profile fields")
-    public ResponseEntity<AdminUserDetails> updateUser(@PathVariable UUID id, @RequestBody JsonNode request) {
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(detailsService.update(id, parseUpdate(request)));
+    public ResponseEntity<AdminUserDetails> updateUser(
+            @PathVariable UUID id, @AuthenticationPrincipal Jwt jwt, @RequestBody JsonNode request
+    ) {
+        UUID administratorId = UUID.fromString(jwt.getSubject());
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(detailsService.update(administratorId, id, parseUpdate(request)));
     }
 
     @PostMapping("/{id}/block")

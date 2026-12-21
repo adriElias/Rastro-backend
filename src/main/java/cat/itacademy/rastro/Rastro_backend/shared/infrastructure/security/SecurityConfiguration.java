@@ -19,6 +19,8 @@ import org.springframework.security.oauth2.server.resource.web.authentication.Be
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
+import cat.itacademy.rastro.Rastro_backend.user.application.UserAccountStatusLookupPort;
+import tools.jackson.databind.ObjectMapper;
 import java.util.List;
 
 import javax.crypto.spec.SecretKeySpec;
@@ -68,6 +70,13 @@ public class SecurityConfiguration {
         FilterRegistrationBean<AuthenticatedAccountStatusFilter> registration = new FilterRegistrationBean<>(filter);
         registration.setEnabled(false);
         return registration;
+    }
+
+    @Bean
+    AuthenticatedAccountStatusFilter authenticatedAccountStatusFilter(
+            UserAccountStatusLookupPort accountStatusLookup, ObjectMapper objectMapper
+    ) {
+        return new AuthenticatedAccountStatusFilter(accountStatusLookup, objectMapper);
     }
 
     private JwtAuthenticationConverter jwtAuthenticationConverter() {

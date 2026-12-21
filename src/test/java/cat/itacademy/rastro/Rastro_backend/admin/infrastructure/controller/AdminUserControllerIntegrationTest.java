@@ -77,6 +77,8 @@ class AdminUserControllerIntegrationTest {
 
     @AfterEach
     void cleanUp() {
+        insertedIds.forEach(id -> jdbcTemplate.update(
+                "delete from admin_audit where administrator_id = ? or target_user_id = ?", id, id));
         insertedIds.forEach(id -> jdbcTemplate.update("delete from app_user where id = ?", id));
         insertedIds.clear();
     }
@@ -96,6 +98,29 @@ class AdminUserControllerIntegrationTest {
     }
 
     @Test
+    void shouldReturnFilteredUserPageWithoutPhoneOrCredentialFields() throws Exception {
+        UUID adminId = insertUser("Admin", "Person", "admin@example.com", "ADMIN", "ACTIVE");
+        UUID userId = insertUser("Marta", "Garcia", "marta@example.com", "USER", "ACTIVE");
+
+        mockMvc.perform(get("/api/v1/admin/users")
+                        .header(HttpHeaders.AUTHORIZATION, adminBearer(adminId))
+                        .param("search", "mArTa")
+                        .param("role", "USER")
+                        .param("accountStatus", "ACTIVE")
+                        .param("page", "0")
+                        .param("size", "10"))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.page").value(0))
+                .andExpect(jsonPath("$.size").value(10))
+                .andExpect(jsonPath("$.content[0].id").value(userId.toString()))
+                .andExpect(jsonPath("$.content[0].name").value("Marta"))
+                .andExpect(jsonPath("$.content[0].phoneNumber").doesNotExist())
+                .andExpect(jsonPath("$.content[0].passwordHash").doesNotExist());
+    }
+
+    @Test
     void shouldRejectProtectedPatchPropertiesAndPreserveAccountData() throws Exception {
         UUID adminId = insertUser("Admin", "Person", "admin@example.com", "ADMIN", "ACTIVE");
         UUID userId = insertUser("Marta", "Garcia", "marta@example.com", "USER", "ACTIVE");
@@ -111,6 +136,7 @@ class AdminUserControllerIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.name").value("Marta"))
                 .andExpect(jsonPath("$.email").value("marta@example.com"));
+        assertEquals(0, auditCount("PROFILE_UPDATED", userId));
     }
 
     @Test
@@ -129,6 +155,7 @@ class AdminUserControllerIntegrationTest {
                 .andExpect(jsonPath("$.email").value("marta@example.com"))
                 .andExpect(jsonPath("$.role").value("USER"))
                 .andExpect(jsonPath("$.accountStatus").value("ACTIVE"));
+        assertEquals(1, auditCount("PROFILE_UPDATED", userId));
     }
 
     @Test
@@ -147,11 +174,13 @@ class AdminUserControllerIntegrationTest {
         mockMvc.perform(get("/api/v1/users/me").header(HttpHeaders.AUTHORIZATION, oldUserBearer))
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code").value("AUTHENTICATION_FAILED"));
+        assertEquals(1, auditCount("BLOCK", userId));
 
         mockMvc.perform(post("/api/v1/admin/users/" + userId + "/reactivate")
                         .header(HttpHeaders.AUTHORIZATION, adminBearer(adminId)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.accountStatus").value("ACTIVE"));
+        assertEquals(1, auditCount("REACTIVATE", userId));
         mockMvc.perform(get("/api/v1/users/me").header(HttpHeaders.AUTHORIZATION, oldUserBearer))
                 .andExpect(status().isOk());
     }
@@ -164,6 +193,7 @@ class AdminUserControllerIntegrationTest {
                         .header(HttpHeaders.AUTHORIZATION, adminBearer(adminId)))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("SELF_BLOCKING"));
+        assertEquals(0, auditCount("BLOCK", adminId));
 
         AdminUserConflictException conflict = assertThrows(AdminUserConflictException.class,
                 () -> accountStatusService.block(UUID.randomUUID(), adminId));
@@ -182,6 +212,7 @@ class AdminUserControllerIntegrationTest {
         mockMvc.perform(post("/api/v1/admin/users/" + userId + "/block")
                         .header(HttpHeaders.AUTHORIZATION, administrator))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.changed").value(false));
+        assertEquals(1, auditCount("BLOCK", userId));
     }
 
     @Test
@@ -191,8 +222,8 @@ class AdminUserControllerIntegrationTest {
         var executor = Executors.newFixedThreadPool(2);
         try {
             List<Callable<Object>> transitions = List.of(
-                    () -> accountStatusService.block(UUID.randomUUID(), firstAdminId),
-                    () -> accountStatusService.block(UUID.randomUUID(), secondAdminId)
+                    () -> accountStatusService.block(secondAdminId, firstAdminId),
+                    () -> accountStatusService.block(firstAdminId, secondAdminId)
             );
             var results = executor.invokeAll(transitions);
             int successfulTransitions = 0;
@@ -212,6 +243,8 @@ class AdminUserControllerIntegrationTest {
                     "select count(*) from app_user where role = 'ADMIN'::user_role_enum "
                             + "and account_status = 'ACTIVE'::account_status_enum", Integer.class);
             assertEquals(1, activeAdministrators);
+            assertEquals(1, jdbcTemplate.queryForObject(
+                    "select count(*) from admin_audit where operation = 'BLOCK'", Integer.class));
         } finally {
             executor.shutdownNow();
         }
@@ -226,6 +259,12 @@ class AdminUserControllerIntegrationTest {
                         """, id, name, lastName, email, role, accountStatus);
         insertedIds.add(id);
         return id;
+    }
+
+    private int auditCount(String operation, UUID targetUserId) {
+        return jdbcTemplate.queryForObject(
+                "select count(*) from admin_audit where operation = ? and target_user_id = ?",
+                Integer.class, operation, targetUserId);
     }
 
     private String adminBearer(UUID adminId) {

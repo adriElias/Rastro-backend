@@ -19,7 +19,8 @@ import static org.mockito.Mockito.when;
 class AdminAccountStatusServiceTest {
 
     private final AdminAccountStatusPort port = mock(AdminAccountStatusPort.class);
-    private final AdminAccountStatusService service = new AdminAccountStatusService(port);
+    private final AdminAuditPort auditPort = mock(AdminAuditPort.class);
+    private final AdminAccountStatusService service = new AdminAccountStatusService(port, auditPort);
     private final UUID administratorId = UUID.randomUUID();
     private final UUID targetId = UUID.randomUUID();
 
@@ -37,6 +38,12 @@ class AdminAccountStatusServiceTest {
         assertEquals(AccountStatus.BLOCKED, result.accountStatus());
         assertEquals(true, result.changed());
         verify(port).updateStatus(targetId, AccountStatus.BLOCKED);
+        verify(auditPort).record(org.mockito.ArgumentMatchers.argThat(event ->
+                event.administratorId().equals(administratorId)
+                        && event.targetUserId().equals(targetId)
+                        && event.operation() == AdminAuditOperation.BLOCK
+                        && event.previousStatus() == AccountStatus.ACTIVE
+                        && event.newStatus() == AccountStatus.BLOCKED));
     }
 
     @Test
@@ -74,5 +81,6 @@ class AdminAccountStatusServiceTest {
 
         assertFalse(result.changed());
         verify(port, never()).updateStatus(targetId, AccountStatus.BLOCKED);
+        verify(auditPort, never()).record(org.mockito.ArgumentMatchers.any());
     }
 }

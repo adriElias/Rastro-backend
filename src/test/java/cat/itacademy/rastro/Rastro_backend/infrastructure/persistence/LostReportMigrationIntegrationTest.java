@@ -158,7 +158,7 @@ class LostReportMigrationIntegrationTest {
     @Test
     void shouldMigrateFromV1ToLatestWithValidatedConstraints() throws SQLException {
         assertEquals("1", versionAfterFirstMigration);
-        assertEquals("6", flyway.info().current().getVersion().getVersion());
+        assertEquals("7", flyway.info().current().getVersion().getVersion());
 
         try (PreparedStatement statement = connection.prepareStatement("""
                 SELECT data_type, is_nullable, column_default
@@ -234,7 +234,7 @@ class LostReportMigrationIntegrationTest {
     @Test
     void shouldAddNullableUniqueCloudinaryIdentifierAndPreserveExistingPhoto() throws SQLException {
         assertEquals("3", versionBeforeFourthMigration);
-        assertEquals("6", flyway.info().current().getVersion().getVersion());
+        assertEquals("7", flyway.info().current().getVersion().getVersion());
 
         try (PreparedStatement statement = connection.prepareStatement("""
                  SELECT photo, photo_public_id

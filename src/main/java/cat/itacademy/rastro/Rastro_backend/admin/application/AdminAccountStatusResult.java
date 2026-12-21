@@ -4,5 +4,7 @@ import cat.itacademy.rastro.Rastro_backend.user.domain.model.AccountStatus;
 
 import java.util.UUID;
 
-public record AdminAccountStatusResult(UUID id, AccountStatus accountStatus, boolean changed) {
+public record AdminAccountStatusResult(
+        UUID id, AccountStatus previousStatus, AccountStatus accountStatus, boolean changed
+) {
 }

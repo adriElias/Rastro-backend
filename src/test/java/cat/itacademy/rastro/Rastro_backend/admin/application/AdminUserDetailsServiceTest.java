@@ -23,7 +23,8 @@ import static org.mockito.Mockito.when;
 class AdminUserDetailsServiceTest {
 
     private final UserProfilePort userProfilePort = mock(UserProfilePort.class);
-    private final AdminUserDetailsService service = new AdminUserDetailsService(userProfilePort);
+    private final AdminAuditPort auditPort = mock(AdminAuditPort.class);
+    private final AdminUserDetailsService service = new AdminUserDetailsService(userProfilePort, auditPort);
     private final User original = new User(
             new UserId(UUID.randomUUID()), "Adriana", "Elias", new Email("adriana@example.com"),
             new PasswordHash("stored-hash"), "555123456", Instant.parse("2026-01-01T10:00:00Z"),
@@ -47,7 +48,9 @@ class AdminUserDetailsServiceTest {
     void shouldUpdateOnlyProvidedPersonalFieldsAndPreserveProtectedAccountData() {
         when(userProfilePort.findById(original.id())).thenReturn(Optional.of(original));
 
-        service.update(original.id().value(), new AdminProfileUpdate("Ariadna", true, null, false, null, false));
+        UUID administratorId = UUID.randomUUID();
+        service.update(administratorId, original.id().value(),
+                new AdminProfileUpdate("Ariadna", true, null, false, null, false));
 
         var saved = org.mockito.ArgumentCaptor.forClass(User.class);
         verify(userProfilePort).update(saved.capture());
@@ -57,6 +60,10 @@ class AdminUserDetailsServiceTest {
         assertEquals(original.passwordHash(), saved.getValue().passwordHash());
         assertEquals(original.role(), saved.getValue().role());
         assertEquals(original.accountStatus(), saved.getValue().accountStatus());
+        verify(auditPort).record(org.mockito.ArgumentMatchers.argThat(event ->
+                event.administratorId().equals(administratorId)
+                        && event.targetUserId().equals(original.id().value())
+                        && event.operation() == AdminAuditOperation.PROFILE_UPDATED));
     }
 
     @Test

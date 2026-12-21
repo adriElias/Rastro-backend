@@ -6,6 +6,7 @@ import cat.itacademy.rastro.Rastro_backend.admin.application.AdminUserDetailsSer
 import cat.itacademy.rastro.Rastro_backend.user.application.UserProfilePort;
 import cat.itacademy.rastro.Rastro_backend.admin.application.AdminAccountStatusPort;
 import cat.itacademy.rastro.Rastro_backend.admin.application.AdminAccountStatusService;
+import cat.itacademy.rastro.Rastro_backend.admin.application.AdminAuditPort;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -18,12 +19,13 @@ public class AdminConfiguration {
     }
 
     @Bean
-    AdminUserDetailsService adminUserDetailsService(UserProfilePort userProfilePort) {
-        return new AdminUserDetailsService(userProfilePort);
+    AdminUserDetailsService adminUserDetailsService(UserProfilePort userProfilePort, AdminAuditPort auditPort) {
+        return new AdminUserDetailsService(userProfilePort, auditPort);
     }
 
     @Bean
-    AdminAccountStatusService adminAccountStatusService(AdminAccountStatusPort accountStatusPort) {
-        return new AdminAccountStatusService(accountStatusPort);
+    AdminAccountStatusService adminAccountStatusService(AdminAccountStatusPort accountStatusPort,
+                                                        AdminAuditPort auditPort) {
+        return new AdminAccountStatusService(accountStatusPort, auditPort);
     }
 }
