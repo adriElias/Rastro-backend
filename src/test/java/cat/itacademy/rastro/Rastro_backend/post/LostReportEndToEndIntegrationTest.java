@@ -87,6 +87,7 @@ class LostReportEndToEndIntegrationTest {
 
     private static final UUID USER_ID = UUID.fromString("8b24cc18-f243-4dc6-a809-c755c28d61a4");
     private static final UUID MISSING_USER_ID = UUID.fromString("98d4cb4e-e4f0-4a18-83d1-d66822076379");
+    private static final UUID NONEXISTENT_USER_ID = UUID.fromString("d178fb77-1f39-4e31-b83a-2db0fcac03f4");
     private static final UUID OTHER_USER_ID = UUID.fromString("b482c450-b4bb-4f0c-847a-c91e02d4ed59");
     private static final byte[] SIGNING_KEY = Base64.getDecoder().decode(
             "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
@@ -770,23 +771,18 @@ class LostReportEndToEndIntegrationTest {
     }
 
     @Test
-    void shouldRollbackLocationWhenPostPersistenceFails() throws Exception {
-        ServletException exception = assertThrows(ServletException.class, () ->
-                mockMvc.perform(multipart("/api/v1/lost-reports")
-                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(MISSING_USER_ID)))
+    void shouldRejectMissingAccountBeforeCreatingPostOrLocation() throws Exception {
+        mockMvc.perform(multipart("/api/v1/lost-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(NONEXISTENT_USER_ID)))
                         .file(reportPart(validRequestWithAge("3", "YEARS"))))
-        );
-
-        assertTrue(
-                hasPostUserForeignKeyViolation(exception),
-                "Expected fk_post_user or SQLSTATE 23503 in the exception chain"
-        );
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("AUTHENTICATION_FAILED"));
         assertEquals(0, countRows("post"));
         assertEquals(0, countRows("location"));
     }
 
     @Test
-    void shouldCompensateCloudinaryImageAfterRealPostgresRollback() throws Exception {
+    void shouldRejectMissingAccountBeforeUploadingCloudinaryImage() throws Exception {
         byte[] png = pngBytes();
         when(imageClient.upload(any(), eq(ImageFormat.PNG), any())).thenAnswer(invocation -> {
             ImagePublicId publicId = invocation.getArgument(0);
@@ -794,19 +790,13 @@ class LostReportEndToEndIntegrationTest {
                     "https://res.cloudinary.com/demo/image/upload/" + publicId.value() + ".png");
         });
 
-        ServletException exception = assertThrows(ServletException.class, () ->
-                mockMvc.perform(multipart("/api/v1/lost-reports")
-                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(MISSING_USER_ID)))
+        mockMvc.perform(multipart("/api/v1/lost-reports")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(NONEXISTENT_USER_ID)))
                         .file(reportPart(validRequestWithoutOptionals()))
                         .file(new MockMultipartFile("photo", "pet.png", "image/png", png)))
-        );
-
-        assertTrue(hasPostUserForeignKeyViolation(exception));
-        ArgumentCaptor<ImagePublicId> uploadedPublicId = ArgumentCaptor.forClass(ImagePublicId.class);
-        ArgumentCaptor<ImagePublicId> deletedPublicId = ArgumentCaptor.forClass(ImagePublicId.class);
-        verify(imageClient).upload(uploadedPublicId.capture(), eq(ImageFormat.PNG), any());
-        verify(imageClient).delete(deletedPublicId.capture());
-        assertEquals(uploadedPublicId.getValue(), deletedPublicId.getValue());
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("AUTHENTICATION_FAILED"));
+        verifyNoInteractions(imageClient);
         assertEquals(0, countRows("post"));
         assertEquals(0, countRows("location"));
     }
@@ -2131,19 +2121,6 @@ class LostReportEndToEndIntegrationTest {
                 .andExpect(jsonPath("$.email").doesNotExist());
     }
 
-    private boolean hasPostUserForeignKeyViolation(Throwable error) {
-        for (Throwable current = error; current != null; current = current.getCause()) {
-            if (current instanceof SQLException sqlException
-                    && "23503".equals(sqlException.getSQLState())) {
-                return true;
-            }
-            if (current.getMessage() != null && current.getMessage().contains("fk_post_user")) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     private void insertUser(UUID userId) throws Exception {
         insertUser(userId, null);
     }
@@ -2153,6 +2130,7 @@ class LostReportEndToEndIntegrationTest {
              PreparedStatement statement = connection.prepareStatement("""
                      INSERT INTO app_user (id, name, last_name, email, password_hash, phone_number)
                      VALUES (?, 'Adriana', 'Elias', ?, 'hash', ?)
+                     ON CONFLICT (id) DO NOTHING
                      """)) {
             statement.setObject(1, userId);
             statement.setString(2, userId + "@example.com");
@@ -2227,6 +2205,13 @@ class LostReportEndToEndIntegrationTest {
     }
 
     private String tokenFor(UUID userId) {
+        if (!NONEXISTENT_USER_ID.equals(userId)) {
+            try {
+                insertUser(userId);
+            } catch (Exception exception) {
+                throw new IllegalStateException("Could not prepare authenticated test user", exception);
+            }
+        }
         JwtTokenIssuer issuer = new JwtTokenIssuer(
                 SIGNING_KEY,
                 "rastro-backend",
