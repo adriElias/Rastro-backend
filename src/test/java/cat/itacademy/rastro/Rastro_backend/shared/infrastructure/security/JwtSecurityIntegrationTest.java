@@ -6,6 +6,7 @@ import cat.itacademy.rastro.Rastro_backend.user.application.EmailAlreadyRegister
 import cat.itacademy.rastro.Rastro_backend.user.application.RegisterCommand;
 import cat.itacademy.rastro.Rastro_backend.user.application.RegisterResult;
 import cat.itacademy.rastro.Rastro_backend.user.application.RegisterUserUseCase;
+import cat.itacademy.rastro.Rastro_backend.user.application.UserAccountStatusLookupPort;
 import cat.itacademy.rastro.Rastro_backend.user.domain.model.AccountStatus;
 import cat.itacademy.rastro.Rastro_backend.user.domain.model.Email;
 import cat.itacademy.rastro.Rastro_backend.user.domain.model.PasswordHash;
@@ -13,6 +14,7 @@ import cat.itacademy.rastro.Rastro_backend.user.domain.model.User;
 import cat.itacademy.rastro.Rastro_backend.user.domain.model.UserId;
 import cat.itacademy.rastro.Rastro_backend.user.domain.model.UserRole;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -46,9 +48,11 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.UUID;
+import java.util.Optional;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.reset;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -93,6 +97,15 @@ class JwtSecurityIntegrationTest {
 
     @MockitoBean
     private RegisterUserUseCase registerUserUseCase;
+
+    @MockitoBean
+    private UserAccountStatusLookupPort accountStatusLookupPort;
+
+    @BeforeEach
+    void setUpAccountLookup() {
+        reset(accountStatusLookupPort);
+        when(accountStatusLookupPort.findAccountStatus(any(UUID.class))).thenReturn(Optional.of(AccountStatus.ACTIVE));
+    }
 
     @Test
     void shouldAllowPublicLogin() throws Exception {
@@ -195,6 +208,73 @@ class JwtSecurityIntegrationTest {
     }
 
     @Test
+    void shouldRejectUserFromAdministrativeEndpoint() throws Exception {
+        mockMvc.perform(get("/api/v1/admin/test")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(validToken())))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON));
+    }
+
+    @Test
+    void shouldAllowAdminToAccessAdministrativeEndpoint() throws Exception {
+        User administrator = new User(
+                activeUser().id(), "Adriana", "Elias", activeUser().email(),
+                activeUser().passwordHash(), null, activeUser().registrationDate(),
+                UserRole.ADMIN, AccountStatus.ACTIVE
+        );
+        when(accountStatusLookupPort.findAccountStatus(administrator.id().value()))
+                .thenReturn(Optional.of(AccountStatus.ACTIVE));
+
+        mockMvc.perform(get("/api/v1/admin/test")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(issueToken(administrator))))
+                .andExpect(status().isOk())
+                .andExpect(content().string("admin"));
+    }
+
+    @Test
+    void shouldRejectPreviouslyIssuedTokenWhenAccountIsBlockedAndAllowAfterReactivation() throws Exception {
+        String token = validToken();
+        mockMvc.perform(get("/test/protected").header(HttpHeaders.AUTHORIZATION, bearer(token)))
+                .andExpect(status().isOk());
+
+        User blockedUser = new User(
+                activeUser().id(), "Adriana", "Elias", activeUser().email(),
+                activeUser().passwordHash(), null, activeUser().registrationDate(),
+                UserRole.USER, AccountStatus.BLOCKED
+        );
+        when(accountStatusLookupPort.findAccountStatus(blockedUser.id().value()))
+                .thenReturn(Optional.of(AccountStatus.BLOCKED));
+        mockMvc.perform(get("/test/protected").header(HttpHeaders.AUTHORIZATION, bearer(token)))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("AUTHENTICATION_FAILED"));
+
+        when(accountStatusLookupPort.findAccountStatus(activeUser().id().value()))
+                .thenReturn(Optional.of(AccountStatus.ACTIVE));
+        mockMvc.perform(get("/test/protected").header(HttpHeaders.AUTHORIZATION, bearer(token)))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void shouldRejectTokenWhenAccountDoesNotExist() throws Exception {
+        when(accountStatusLookupPort.findAccountStatus(any(UUID.class))).thenReturn(Optional.empty());
+
+        mockMvc.perform(get("/test/protected").header(HttpHeaders.AUTHORIZATION, bearer(validToken())))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("AUTHENTICATION_FAILED"));
+    }
+
+    @Test
+    void shouldReturnServiceUnavailableWhenAccountStatusCannotBeChecked() throws Exception {
+        when(accountStatusLookupPort.findAccountStatus(any(UUID.class)))
+                .thenThrow(new IllegalStateException("database unavailable"));
+
+        mockMvc.perform(get("/test/protected").header(HttpHeaders.AUTHORIZATION, bearer(validToken())))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.code").value("ACCOUNT_STATUS_UNAVAILABLE"));
+    }
+
+    @Test
     void shouldRejectMalformedToken() throws Exception {
         assertInvalidTokenResponse("not-a-jwt");
     }
@@ -269,6 +349,11 @@ class JwtSecurityIntegrationTest {
         return tokenIssuer.issueAccessToken(activeUser());
     }
 
+    private String issueToken(User user) {
+        return new JwtTokenIssuer(SIGNING_KEY, "rastro-backend", Duration.ofMinutes(15), Clock.systemUTC())
+                .issueAccessToken(user);
+    }
+
     private String issueTokenWithSubject(String subject) {
         NimbusJwtEncoder encoder = new NimbusJwtEncoder(new ImmutableSecret<>(SIGNING_KEY));
         Instant now = Instant.now();
@@ -323,6 +408,11 @@ class JwtSecurityIntegrationTest {
         @GetMapping("/test/protected")
         String protectedEndpoint() {
             return "protected";
+        }
+
+        @GetMapping("/api/v1/admin/test")
+        String adminEndpoint() {
+            return "admin";
         }
     }
 
